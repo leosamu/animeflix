@@ -57,7 +57,7 @@ android {
             initWith(getByName("debug"))
             isDebuggable = false
             applicationIdSuffix = ".doramas"
-            versionNameSuffix = "-doramas-preview.18"
+            versionNameSuffix = "-doramas-preview.19"
             matchingFallbacks += listOf("debug")
             buildConfigField("boolean", "DORAMAS", "true")
             buildConfigField("boolean", "PREVIEW_PROFILES", "true")
@@ -80,7 +80,7 @@ androidComponents.beforeVariants(androidComponents.selector().withBuildType("dor
     it.minSdk = 26
 }
 androidComponents.onVariants(androidComponents.selector().withBuildType("doramas")) {
-    it.outputs.forEach { output -> output.versionCode.set(50) }
+    it.outputs.forEach { output -> output.versionCode.set(51) }
 }
 tasks.matching { it.name == "preDoramasBuild" }.configureEach { dependsOn(prepareBrave) }
 dependencies {

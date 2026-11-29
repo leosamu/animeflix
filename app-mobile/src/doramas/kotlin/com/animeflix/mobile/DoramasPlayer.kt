@@ -135,7 +135,15 @@ internal fun DoramasPlayer(
             }
         }
     }
-    fun selectSource(source: PlaybackSource) {
+    var nativeFullscreen by remember { mutableStateOf(false) }
+    var autoStartAttempt by remember { mutableIntStateOf(0) }
+    fun selectSource(source: PlaybackSource, startAutomatically: Boolean = true) {
+        if (startAutomatically) {
+            autoStartAttempt++
+            nativeFullscreen = true
+            tvMenu = false
+            webView?.settings?.mediaPlaybackRequiresUserGesture = false
+        }
         selectedSource = source
         val url = source.url
         if (url == null) {
@@ -147,7 +155,18 @@ internal fun DoramasPlayer(
         }
     }
     var fullscreen by remember { mutableStateOf<View?>(null) }
-    var nativeFullscreen by remember { mutableStateOf(false) }
+    LaunchedEffect(autoStartAttempt, nativeFullscreen, webView) {
+        val view = webView ?: return@LaunchedEffect
+        if (!nativeFullscreen || autoStartAttempt == 0) return@LaunchedEffect
+        try {
+            repeat(40) {
+                delay(400)
+                view.evaluateJavascript("window.kdoramasAutoStart?.($autoStartAttempt)", null)
+            }
+        } finally {
+            view.settings.mediaPlaybackRequiresUserGesture = true
+        }
+    }
     var pendingFullscreen by remember { mutableStateOf<String?>(null) }
     val tappedFullscreen = remember { arrayOfNulls<String>(1) }
     var chrome by remember { mutableStateOf<WebChromeClient?>(null) }
@@ -211,7 +230,7 @@ internal fun DoramasPlayer(
         if (previous != activeMode.get() || mode == AdMode.Brave) {
             analyzed.set(0)
             blocked.set(0)
-            if (episode.movie) selectedSource?.let(::selectSource) else view.reload()
+            if (episode.movie) selectedSource?.let { selectSource(it, false) } else view.reload()
         }
     }
 
@@ -429,6 +448,7 @@ internal fun DoramasPlayer(
                             }
                             WebViewCompat.addDocumentStartJavaScript(this, "KDNative.postMessage(location.href)", nativeOrigins)
                             WebViewCompat.addDocumentStartJavaScript(this, fullscreenBridge, fullscreenOrigins)
+                            WebViewCompat.addDocumentStartJavaScript(this, autoStartBridge, fullscreenOrigins)
                             WebViewCompat.addWebMessageListener(this, "DoramaProgress", playerOrigins) { _, message, origin, main, _ ->
                                 if (!main && origin.isPlayerOrigin()) {
                                     val sample = runCatching { JSONObject(message.data.orEmpty()) }.getOrNull()
@@ -462,7 +482,7 @@ internal fun DoramasPlayer(
                     if (selectedSource != null) Modifier.focusRequester(remoteControl) else Modifier, enabled = selectedSource != null)
                 Text("Cruceta: puntero · OK: pulsar · Atrás o Menú: controles", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
                 TvPlaybackButton("Pantalla completa", { nativeFullscreen = true; tvMenu = false }, enabled = selectedSource != null)
-                TvPlaybackButton("Recargar reproductor", { if (episode.movie) selectedSource?.let(::selectSource) ?: run { movieRetry++ } else webView?.reload() },
+                TvPlaybackButton("Recargar reproductor", { if (episode.movie) selectedSource?.let { selectSource(it, false) } ?: run { movieRetry++ } else webView?.reload() },
                     if (sources.isEmpty() && selectedSource == null) Modifier.focusRequester(remoteControl) else Modifier)
                 TvPlaybackButton("Bloqueo de publicidad", { showBlocker = true })
                 TvPlaybackButton(if (watched) "Visto · desmarcar" else "Marcar como visto", onMark)
@@ -564,6 +584,41 @@ private fun WebView.tapAt(x: Float, y: Float) {
     }
 }
 
+private val autoStartBridge = """
+    (() => {
+      const command = 'kdoramas-start-source';
+      const hosts = new Set(${JSONArray(fullscreenOrigins.toList())});
+      let attempt, accepted, played;
+      function start(id) {
+        if (attempt !== id) { attempt = id; accepted = false; played = false; }
+        if (location.origin === 'https://embedshortener.co' && !accepted) {
+          const button = [...document.querySelectorAll('button')].find(b =>
+            [b, ...b.querySelectorAll('span')].some(label => label.textContent.trim().toLowerCase() === 'aceptar y continuar') &&
+            !b.disabled && b.getBoundingClientRect().height > 0);
+          if (button) { accepted = true; button.click(); }
+        }
+        if (window !== top && !played) {
+          const video = [...document.querySelectorAll('video')].find(v =>
+            v.currentSrc && v.readyState >= 1 && v.getBoundingClientRect().height > 0);
+          if (video) {
+            played = true;
+            if (video.paused) video.play().catch(() => {});
+          }
+        }
+        for (const frame of document.querySelectorAll('iframe[src]')) {
+          let origin;
+          try { origin = new URL(frame.src).origin; } catch { continue; }
+          if (hosts.has(origin) && (window !== top || origin === 'https://embedshortener.co'))
+            frame.contentWindow?.postMessage({ command, id }, origin);
+        }
+      }
+      if (window === top) window.kdoramasAutoStart = start;
+      else addEventListener('message', e => {
+        if (e.source === parent && hosts.has(e.origin) && e.data?.command === command &&
+            Number.isSafeInteger(e.data.id)) start(e.data.id);
+      });
+    })();
+""".trimIndent()
 private val fullscreenBridge = """
     (() => {
       const request = 'kdoramas-fullscreen-request';
