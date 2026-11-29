@@ -74,7 +74,7 @@ private val fullscreenOrigins = playerOrigins + setOf(episodeOrigin, "https://em
 
 private val adHosts = setOf(
     "ad-maven.com", "adnxs.com", "adsco.re", "adsterra.com", "clickadu.com",
-    "doubleclick.net", "googlesyndication.com", "popads.net", "popcash.net",
+    "doubleclick.net", "googlesyndication.com", "popads.net", "popcash.net", "llvpn.com", "rz.fulahunslack.com",
     "propellerads.com", "taboola.com", "trafficjunky.net"
 )
 
@@ -333,8 +333,7 @@ internal fun DoramasPlayer(
                                 val engine = activeMode.get()
                                 if (engine == AdMode.Off) return null
                                 analyzed.incrementAndGet()
-                                val matched = if (engine == AdMode.Brave) BraveBlocker.blocks(request, episode.url)
-                                else request.url.isAdRequest()
+                                val matched = request.url.isAdRequest() || (engine == AdMode.Brave && BraveBlocker.blocks(request, episode.url))
                                 return if (matched) {
                                     blocked.incrementAndGet()
                                     WebResourceResponse("text/plain", "UTF-8", 204, "No Content",
