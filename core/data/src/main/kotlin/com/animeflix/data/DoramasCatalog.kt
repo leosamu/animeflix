@@ -14,14 +14,15 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.net.URLEncoder
 
-data class Dorama(val slug: String, val title: String, val poster: String = "") {
-    val url get() = "${DoramasCatalog.ORIGIN}/doramas/$slug"
+data class Dorama(val slug: String, val title: String, val poster: String = "", val movie: Boolean = false) {
+    val url get() = "${DoramasCatalog.ORIGIN}/${if (movie) "peliculas" else "doramas"}/$slug"
 }
 
-data class DoramaEpisode(val slug: String, val season: Int, val number: Int) {
-    val url get() = "${DoramasCatalog.ORIGIN}/capitulos/$slug-${season}x$number"
+data class DoramaEpisode(val slug: String, val season: Int, val number: Int, val movie: Boolean = false) {
+    val label get() = if (movie) "Película" else "Dorama · T$season E$number"
+    val url get() = if (movie) "${DoramasCatalog.ORIGIN}/peliculas/$slug" else "${DoramasCatalog.ORIGIN}/capitulos/$slug-${season}x$number"
 }
-data class DoramaPublication(val episode: DoramaEpisode, val title: String, val poster: String)
+data class DoramaPublication(val episode: DoramaEpisode, val title: String, val poster: String, val date: java.time.LocalDate?)
 data class DoramaCast(val name: String, val character: String)
 data class DoramaDetails(
     val show: Dorama,
@@ -70,6 +71,8 @@ data class DoramaAvailability(
 object DoramasCatalog {
     const val ORIGIN = "https://doramasflix.co"
     private val seriesPath = Regex("/doramas/([a-z0-9-]+)")
+    private val moviePath = Regex("/peliculas/([a-z0-9-]+)")
+    fun movieSlug(url: String) = moviePath.matchEntire(url.removePrefix(ORIGIN))?.groupValues?.get(1)
     private val episodePath = Regex("/capitulos/([a-z0-9-]+)-(\\d+)x(\\d+)")
     private val checks = Semaphore(3)
     private val detailsCache = java.util.Collections.synchronizedMap(
@@ -93,37 +96,38 @@ object DoramasCatalog {
         ?.groupValues?.get(1)
 
     fun episode(url: String): DoramaEpisode? {
+        movieSlug(url)?.let { return DoramaEpisode(it, 0, 0, true) }
         val (_, slug, season, number) = episodePath.matchEntire(url.removePrefix(ORIGIN))?.groupValues ?: return null
         return DoramaEpisode(slug, season.toIntOrNull() ?: return null, number.toIntOrNull() ?: return null)
     }
 
-    suspend fun catalog(page: Int, filters: Map<DoramaFilter, DoramaFilterOption> = emptyMap()): List<Dorama> = withContext(Dispatchers.IO) {
-        seriesCards(document(catalogUrl(page, filters)))
+    suspend fun catalog(page: Int, filters: Map<DoramaFilter, DoramaFilterOption> = emptyMap(), movies: Boolean = false): List<Dorama> = withContext(Dispatchers.IO) {
+        seriesCards(document(catalogUrl(page, filters, movies)), movies)
     }
 
-    private fun catalogUrl(page: Int, filters: Map<DoramaFilter, DoramaFilterOption>): String {
+    private fun catalogUrl(page: Int, filters: Map<DoramaFilter, DoramaFilterOption>, movies: Boolean): String {
         val parameters = filters.entries.sortedBy { it.key.ordinal }.joinToString("") { (type, option) ->
             "&${type.parameter}=${URLEncoder.encode(option.slug, "UTF-8")}"
         }
-        return "$ORIGIN/doramas?page=$page$parameters"
+        return "$ORIGIN/${if (movies) "peliculas" else "doramas"}?page=$page$parameters"
     }
 
     suspend fun availableFilterOptions(
         filter: DoramaFilter,
         candidates: List<DoramaFilterOption>,
-        selected: Map<DoramaFilter, DoramaFilterOption>
+        selected: Map<DoramaFilter, DoramaFilterOption>, movies: Boolean = false
     ): List<DoramaFilterOption> = coroutineScope {
         candidates.map { option ->
             async {
                 checks.withPermit {
-                    val url = catalogUrl(1, selected + (filter to option))
+                    val url = catalogUrl(1, selected + (filter to option), movies)
                     val now = System.currentTimeMillis()
                     val cached = filterAvailability[url]?.takeIf { now - it.first < 15 * 60_000 }
                     val available = cached?.second ?: withContext(Dispatchers.IO) {
                         val page = document(url)
                         when {
-                            seriesCards(page).isNotEmpty() -> true
-                            page.select("p").any { it.text().equals("No hay doramas disponibles.", ignoreCase = true) } -> false
+                            seriesCards(page, movies).isNotEmpty() -> true
+                            page.select("p").any { it.text().startsWith(if (movies) "No hay películas" else "No hay doramas", ignoreCase = true) } -> false
                             else -> error("Doramasflix no devolvió resultados verificables")
                         }.also { filterAvailability[url] = now to it }
                     }
@@ -156,9 +160,9 @@ object DoramasCatalog {
         }.also { options -> check(options.any { (filter, values) -> filter.list != null && values.isNotEmpty() }) }
     }
 
-    suspend fun search(query: String, filters: Map<DoramaFilter, DoramaFilterOption> = emptyMap()): List<Dorama> = withContext(Dispatchers.IO) {
+    suspend fun search(query: String, filters: Map<DoramaFilter, DoramaFilterOption> = emptyMap(), movies: Boolean = false): List<Dorama> = withContext(Dispatchers.IO) {
         val term = URLEncoder.encode(query.trim(), "UTF-8")
-        val matches = seriesCards(document("$ORIGIN/buscar?q=$term"))
+        val matches = seriesCards(document("$ORIGIN/buscar?q=$term"), movies)
         if (filters.isEmpty()) return@withContext matches
         coroutineScope {
             matches.map { dorama ->
@@ -170,7 +174,7 @@ object DoramasCatalog {
     internal fun matchesFilters(page: Document, slug: String, filters: Map<DoramaFilter, DoramaFilterOption>): Boolean {
         val payload = flight(page)
         val info = objectsWithSlug(payload, slug)
-            .firstOrNull { it.optString("slug") == slug && it.optJSONArray("seasons") != null }
+            .firstOrNull { it.optString("slug") == slug && (it.optJSONArray("seasons") != null || it.has("release_date")) }
             ?: return false
         fun hasTaxonomy(path: String, value: String) = page.select("a[href]").any {
             it.attr("href").removePrefix(ORIGIN) == "/$path/$value"
@@ -220,26 +224,26 @@ object DoramasCatalog {
         }
     }
 
-    private fun seriesCards(page: Document): List<Dorama> =
+    private fun seriesCards(page: Document, movies: Boolean): List<Dorama> =
         page.select("a[href][aria-label]").mapNotNull { link ->
-            val slug = series(link.attr("href")) ?: return@mapNotNull null
+            val slug = (if (movies) movieSlug(link.attr("href")) else series(link.attr("href"))) ?: return@mapNotNull null
             val title = link.attr("aria-label").removePrefix("Ver ").trim()
             val poster = link.selectFirst("img[src]")?.absUrl("src").orEmpty()
-            Dorama(slug, title, poster).takeIf { title.isNotEmpty() }
+            Dorama(slug, title, poster, movies).takeIf { title.isNotEmpty() }
         }.distinctBy { it.slug }
 
     suspend fun details(dorama: Dorama): DoramaDetails = checks.withPermit {
         val now = System.currentTimeMillis()
-        detailsCache[dorama.slug]?.takeIf { now - it.first < 300_000 }?.let { return@withPermit it.second }
+        detailsCache[dorama.url]?.takeIf { now - it.first < 300_000 }?.let { return@withPermit it.second }
         withContext(Dispatchers.IO) { readDetails(document(dorama.url), dorama) }
-            .also { detailsCache[dorama.slug] = now to it }
+            .also { detailsCache[dorama.url] = now to it }
     }
 
     suspend fun episodes(dorama: Dorama): List<DoramaEpisode> = details(dorama).episodes
 
     internal fun readDetails(page: Document, dorama: Dorama): DoramaDetails {
         val info = objectsWithSlug(flight(page), dorama.slug)
-            .firstOrNull { it.optJSONArray("seasons") != null }
+            .firstOrNull { it.optJSONArray("seasons") != null || dorama.movie && it.has("release_date") }
         val title = page.selectFirst("h1")?.text()?.takeIf(String::isNotBlank) ?: dorama.title
         fun field(key: String) = info?.optString(key)?.takeUnless { it.startsWith("$") || it == "null" }.orEmpty()
         fun number(key: String): Int? = info?.optInt(key, -1)?.takeIf { it >= 0 }
@@ -254,7 +258,7 @@ object DoramasCatalog {
         val seasons = info?.optJSONArray("seasons").objects()
         val status = when {
             field("status") == "finished" || info?.optBoolean("isFinish") == true -> "Finalizado"
-            field("status") == "commingSoon" || seasons.isNotEmpty() && seasons.all { it.optBoolean("commingSoon") } -> "Próximamente"
+            info?.optBoolean("commingSoon") == true || field("status") == "commingSoon" || seasons.isNotEmpty() && seasons.all { it.optBoolean("commingSoon") } -> "Próximamente"
             field("status") == "pause" || seasons.any { it.optBoolean("pause") } -> "En pausa"
             field("status") == "emision" || seasons.any { it.optBoolean("emision") } -> "En emisión"
             field("status") == "uploading" || seasons.any { it.optBoolean("uploading") } -> "Publicando"
@@ -263,13 +267,13 @@ object DoramasCatalog {
         val country = field("country").replace('-', ' ').replaceFirstChar { it.uppercase() }
             .let { if (it == "Corea") "Corea del Sur" else it }
         val subs = info?.optJSONArray("subtitles_available")
-        val episodes = page.select("a[href]").mapNotNull { episode(it.attr("href")) }
+        val episodes = if (dorama.movie && status == "Próximamente") emptyList() else if (dorama.movie) listOf(DoramaEpisode(dorama.slug, 0, 0, true)) else page.select("a[href]").mapNotNull { episode(it.attr("href")) }
             .filter { it.slug == dorama.slug }.distinct().sortedWith(compareBy(DoramaEpisode::season, DoramaEpisode::number))
         val poster = page.selectFirst("meta[property=og:image]")?.absUrl("content")
             ?.takeIf { it.startsWith("https://") } ?: posterUrl(field("poster_path")).ifBlank { dorama.poster }
         return DoramaDetails(
-            Dorama(dorama.slug, title, poster), synopsis, field("first_air_date").substringBefore('-').ifBlank { field("year") },
-            country, number("episode_time")?.takeIf { it > 0 }, number("number_of_episodes"), number("number_of_episodes_online"),
+            dorama.copy(title = title, poster = poster), synopsis, field(if (dorama.movie) "release_date" else "first_air_date").substringBefore('-').ifBlank { field("year") },
+            country, number(if (dorama.movie) "runtime" else "episode_time")?.takeIf { it > 0 }, number("number_of_episodes"), number("number_of_episodes_online"),
             status, taxonomy("genres", "generos"), taxonomy("labels", "etiquetas"), taxonomy("networks", "productoras"),
             info?.optJSONArray("langs").objects().mapNotNull { it.optString("name").takeIf(String::isNotBlank) },
             if (subs == null) emptyList() else (0 until subs.length()).map { index ->
@@ -327,21 +331,42 @@ object DoramasCatalog {
     private fun posterUrl(path: String) = if (path.matches(Regex("/[a-zA-Z0-9._-]+"))) "https://image.tmdb.org/t/p/w342$path" else ""
 
     suspend fun recent(): List<DoramaPublication> = withContext(Dispatchers.IO) {
-        document("$ORIGIN/ultimos-episodios").select("a[href]").mapNotNull { link ->
+        val page = document("$ORIGIN/ultimos-episodios")
+        val payload = flight(page)
+        val episodes = page.select("a[href]").mapNotNull { link ->
             val episode = episode(link.attr("href")) ?: return@mapNotNull null
             val image = link.selectFirst("img[src]")
             val title = link.text().trim().ifBlank { image?.attr("alt").orEmpty().trim() }
                 .removeSuffix(" ${episode.season}x${episode.number}").trim()
                 .ifBlank { episode.slug.replace('-', ' ').replaceFirstChar { it.uppercase() } }
-            DoramaPublication(episode, title, image?.absUrl("src").orEmpty())
+            val slug = episode.url.substringAfterLast('/')
+            val day = objectsWithSlug(payload, slug).firstOrNull()?.optString("date_string")
+            val date = runCatching { java.time.LocalDate.parse(day, java.time.format.DateTimeFormatter.ofPattern("dd-MM-yyyy")) }.getOrNull()
+            DoramaPublication(episode, title, image?.absUrl("src").orEmpty(), date)
         }.distinctBy { it.episode }
+        val movies = document("$ORIGIN/peliculas")
+        val movieData = flight(movies)
+        val premieres = seriesCards(movies, true).mapNotNull { movie ->
+            val info = objectsWithSlug(movieData, movie.slug).firstOrNull { it.has("status_changed_at") } ?: return@mapNotNull null
+            if (info.optString("status") != "DISPONIBLE") return@mapNotNull null
+            val timestamp = info.optLong("status_changed_at")
+            val date = timestamp.takeIf { it > 0 }?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate() }
+            DoramaPublication(DoramaEpisode(movie.slug, 0, 0, true), movie.title, movie.poster, date)
+        }
+        (episodes + premieres).sortedByDescending { it.date }
     }
 
     suspend fun availability(episode: DoramaEpisode): DoramaAvailability = checks.withPermit {
         val now = System.currentTimeMillis()
         val cached = availabilityCache.get(episode.url)
         if (cached != null && now - cached.first < 300_000) return@withPermit cached.second
-        val result = withContext(Dispatchers.IO) { readAvailability(document(episode.url), now) }
+        val result = withContext(Dispatchers.IO) {
+            val page = document(episode.url)
+            if (episode.movie) {
+                val details = readDetails(page, Dorama(episode.slug, episode.slug, movie = true))
+                DoramaAvailability(upcoming = details.unpublished, audio = details.audio, checked = details.unpublished || details.audio.isNotEmpty())
+            } else readAvailability(page, now)
+        }
         if (result.checked) availabilityCache[episode.url] = now to result
         result
     }

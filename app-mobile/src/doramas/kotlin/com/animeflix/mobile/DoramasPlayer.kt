@@ -93,10 +93,10 @@ internal fun DoramasPlayer(
     onMark: () -> Unit,
     onProgress: (Long, Long) -> Unit,
     onBack: () -> Unit,
-    onDownload: (DoramaDownloadOffer) -> Unit
+    onNative: (com.animeflix.model.PlaybackServer) -> Unit
 ) {
     val progress by rememberUpdatedState(onProgress)
-    val download by rememberUpdatedState(onDownload)
+    val openNative by rememberUpdatedState(onNative)
     val context = LocalContext.current
     val tv = remember(context) {
         context.getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
@@ -157,7 +157,7 @@ internal fun DoramasPlayer(
         if (tvMenu) {
             player.releaseControls()
             remoteControl.requestFocus()
-        } else if (selectedSource != null) player.controlVideo()
+        } else if (selectedSource != null || episode.movie) player.controlVideo()
     }
 
     LaunchedEffect(mode, cosmetics, webView) {
@@ -296,11 +296,6 @@ internal fun DoramasPlayer(
                                 evaluateJavascript("window.kdoramasResize?.($width, $height)", null)
                             }
                         }
-                        setDownloadListener { url, userAgent, disposition, mime, _ ->
-                            val offer = DoramaDownloadOffer.from(url, mime, disposition, userAgent.orEmpty())
-                            if (offer != null) download(offer)
-                            else Toast.makeText(context, "El servidor no ha proporcionado un MP4 descargable.", Toast.LENGTH_SHORT).show()
-                        }
                         webViewClient = object : WebViewClient() {
                             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                                 if (request.isForMainFrame || request.url.scheme !in setOf("http", "https")) return null
@@ -320,12 +315,6 @@ internal fun DoramasPlayer(
                                 val uri = request.url
                                 if (uri.scheme != "https") return true
                                 if (activeMode.get() == AdMode.Original && uri.isAdRequest()) return true
-                                if (request.hasGesture() && request.method == "GET") {
-                                    DoramaDownloadOffer.from(uri.toString(), null, null, view.settings.userAgentString)?.let {
-                                        download(it)
-                                        return true
-                                    }
-                                }
                                 return request.isForMainFrame && uri.toString() != episode.url
                             }
 
@@ -401,6 +390,16 @@ internal fun DoramasPlayer(
                                     }
                                 }
                             }
+                            val nativeOrigins = setOf("https://voe.sx", "https://mp4upload.com", "https://www.mp4upload.com", "https://player.zilla-networks.com", "https://byselapuix.com", "https://animeav1.uns.bio")
+                            WebViewCompat.addWebMessageListener(this, "KDNative", nativeOrigins) { _, message, origin, main, _ ->
+                                val url = message.data.orEmpty()
+                                val source = selectedSource
+                                if (!main && (source != null || episode.movie) && Uri.parse(url).encodedAuthority == origin.encodedAuthority &&
+                                    com.animeflix.playback.supportsNativeServer(url)) {
+                                    openNative(com.animeflix.model.PlaybackServer(source?.let { it.language + " · " + it.name } ?: origin.host.orEmpty(), url))
+                                }
+                            }
+                            WebViewCompat.addDocumentStartJavaScript(this, "KDNative.postMessage(location.href)", nativeOrigins)
                             WebViewCompat.addDocumentStartJavaScript(this, fullscreenBridge, fullscreenOrigins)
                             WebViewCompat.addWebMessageListener(this, "DoramaProgress", playerOrigins) { _, message, origin, main, _ ->
                                 if (!main && origin.isPlayerOrigin()) {
@@ -430,17 +429,17 @@ internal fun DoramasPlayer(
             )
         }
         if (tv && tvMenu && !nativeFullscreen) {
-            TvPlaybackPanel("$title · T${episode.season} E${episode.number}", Modifier.align(Alignment.CenterStart)) {
+            TvPlaybackPanel("$title · ${episode.label}", Modifier.align(Alignment.CenterStart)) {
                 TvPlaybackButton("Ver vídeo · ocultar controles", { tvMenu = false },
-                    if (selectedSource != null) Modifier.focusRequester(remoteControl) else Modifier, enabled = selectedSource != null)
+                    if (selectedSource != null || episode.movie && sources.isEmpty()) Modifier.focusRequester(remoteControl) else Modifier, enabled = selectedSource != null || episode.movie)
                 Text("Cruceta: puntero · OK: pulsar · Atrás o Menú: controles", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
                 TvPlaybackButton("Pantalla completa", { nativeFullscreen = true; tvMenu = false }, enabled = selectedSource != null)
                 TvPlaybackButton("Recargar reproductor", { webView?.reload() },
-                    if (sources.isEmpty() && selectedSource == null) Modifier.focusRequester(remoteControl) else Modifier)
+                    if (!episode.movie && sources.isEmpty() && selectedSource == null) Modifier.focusRequester(remoteControl) else Modifier)
                 TvPlaybackButton("Bloqueo de publicidad", { showBlocker = true })
                 TvPlaybackButton(if (watched) "Visto · desmarcar" else "Marcar como visto", onMark)
                 Text("Idioma y servidor", style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
-                if (sources.isEmpty()) Text("Cargando servidores…")
+                if (sources.isEmpty()) Text(if (episode.movie) "Abre el vídeo para elegir la fuente en la película." else "Cargando servidores…")
                 sources.forEachIndexed { index, source ->
                     TvPlaybackButton("${source.language} · ${source.name}" + if (source == selectedSource) " ✓" else "", {
                         selectedSource = source
@@ -448,7 +447,7 @@ internal fun DoramasPlayer(
                         tvMenu = false
                     }, if (index == 0 && selectedSource == null) Modifier.focusRequester(remoteControl) else Modifier)
                 }
-                TvPlaybackButton("Volver a los episodios", onBack)
+                TvPlaybackButton(if (episode.movie) "Volver" else "Volver a los episodios", onBack)
             }
         }
     }
@@ -611,8 +610,8 @@ private val sourceFilter = """
       const style = document.createElement('style');
       style.id = 'kdoramas-player-style';
       style.textContent = `
-        html, body { overflow: hidden !important; background: #10101a !important; }
-        body * { visibility: hidden !important; }
+        html[data-kdorama-integrated], html[data-kdorama-integrated] body { overflow: hidden !important; background: #10101a !important; }
+        html[data-kdorama-integrated] body * { visibility: hidden !important; }
         [data-kdorama-frame] { visibility: hidden !important; }
         html[data-kdorama-selected] [data-kdorama-frame] {
           position: fixed !important; inset: 0 !important;
@@ -624,6 +623,8 @@ private val sourceFilter = """
           height: var(--kdoramas-height, 220px) !important;
         }
       `;
+      const movie = location.pathname.startsWith("/peliculas/");
+      if (!movie) document.documentElement.setAttribute("data-kdorama-integrated", "");
       document.head.append(style);
       function resizePlayer() {
         window.kdoramasResize();
@@ -665,6 +666,7 @@ private val sourceFilter = """
             options.push([label.replace(/^CoreanoES$/i, 'Coreano · sub. español'), text]);
           }
         }
+        if (movie) document.documentElement.toggleAttribute("data-kdorama-integrated", options.length > 0);
         const snapshot = JSON.stringify(options);
         if (snapshot !== last) {
           last = snapshot;
@@ -677,6 +679,7 @@ private val sourceFilter = """
         document.documentElement.setAttribute('data-kdorama-selected', '');
         button.click();
       };
+      if (location.pathname.startsWith("/peliculas/")) document.querySelector('button[aria-label="Ver ahora"]')?.click();
       filter();
       new MutationObserver(filter).observe(document.body, { childList: true, subtree: true });
     })();

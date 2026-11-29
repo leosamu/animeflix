@@ -50,10 +50,10 @@ import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun NativeServerScreen(title: String, episodeUrl: String, servers: List<PlaybackServer>, loading: Boolean,
+fun NativeServerScreen(title: String, episodeUrl: String, servers: List<PlaybackServer>, loading: Boolean,
     serverError: String?, position: Long, watched: Boolean, onProgress: (String, Long, Long) -> Unit,
     onMark: () -> Unit, onBack: () -> Unit, onWeb: () -> Unit, tv: Boolean = false,
-    onEnded: (String, Long, Long) -> Unit = { _, _, _ -> }) {
+    allowDownloads: Boolean = true, onEnded: (String, Long, Long) -> Unit = { _, _, _ -> }) {
     var selectedUrl by rememberSaveable(episodeUrl) { mutableStateOf<String?>(null) }
     val selected = servers.find { it.embedUrl == selectedUrl } ?: servers.firstOrNull { Mp4UploadResolver.supports(it.embedUrl) }
         ?: servers.firstOrNull { ProviderPolicy.supports(it.embedUrl) }
@@ -107,7 +107,7 @@ internal fun NativeServerScreen(title: String, episodeUrl: String, servers: List
         TvNativePlayerLayout(title, episodeUrl, servers, selected, loading || resolving, error ?: serverError,
             position, watched, menu = !fullScreen, hasVideo = video != null,
             onMenu = { fullScreen = !it }, onSelect = { selectedUrl = it.embedUrl }, onRetry = { retry++ },
-            onMark = onMark, onBack = onBack, onWeb = onWeb,
+            onMark = onMark, onBack = onBack, onWeb = onWeb, allowDownloads = allowDownloads,
             preparation = {
                 if(resolving && selected != null && ProviderPolicy.supports(selected.embedUrl)) {
                     key(episodeUrl, selected.embedUrl, retry) {
@@ -156,7 +156,7 @@ internal fun NativeServerScreen(title: String, episodeUrl: String, servers: List
                 FilterChip(selected = watched, onClick = onMark, label = { Text(if(watched) "Visto" else "Marcar visto") }, leadingIcon = { EpisodeActionIcon(watched = watched) })
                 TextButton(onClick = onWeb) { Text("Modo web") }
             }
-            if(selected != null && com.animeflix.data.DownloadOriginPolicy.provider(selected) != null) DownloadEpisodeButton(episodeUrl, title, selected)
+            if(allowDownloads && selected != null && com.animeflix.data.DownloadOriginPolicy.provider(selected) != null) DownloadEpisodeButton(episodeUrl, title, selected)
             if(position > 0) Text("Continuar en ${playbackTime(position)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -338,3 +338,5 @@ private fun Context.findPlayerActivity(): Activity? = when(this) {
     is ContextWrapper -> baseContext.findPlayerActivity()
     else -> null
 }
+
+fun supportsNativeServer(url: String) = Mp4UploadResolver.supports(url) || ProviderPolicy.supports(url)

@@ -28,7 +28,7 @@ import com.animeflix.model.playbackTime
 internal fun TvNativePlayerLayout(title: String, episodeUrl: String, servers: List<PlaybackServer>, selected: PlaybackServer?,
     loading: Boolean, error: String?, position: Long, watched: Boolean, menu: Boolean, hasVideo: Boolean,
     onMenu: (Boolean) -> Unit, onSelect: (PlaybackServer) -> Unit, onRetry: () -> Unit, onMark: () -> Unit,
-    onBack: () -> Unit, onWeb: () -> Unit, preparation: @Composable () -> Unit, player: @Composable () -> Unit) {
+    onBack: () -> Unit, onWeb: () -> Unit, allowDownloads: Boolean = true, preparation: @Composable () -> Unit, player: @Composable () -> Unit) {
     val first = remember { FocusRequester() }
     val inputMode = LocalInputModeManager.current
     LaunchedEffect(menu, selected?.embedUrl) {
@@ -55,7 +55,7 @@ internal fun TvNativePlayerLayout(title: String, episodeUrl: String, servers: Li
                 Text("Vídeo: cruceta y OK para los controles. Atrás o Menú: servidores.", style = MaterialTheme.typography.bodySmall)
                 if(loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 error?.let { Text(it) }
-                selected?.takeIf { com.animeflix.data.DownloadOriginPolicy.provider(it) != null }?.let { DownloadEpisodeButton(episodeUrl, title, it) }
+                selected?.takeIf { allowDownloads && com.animeflix.data.DownloadOriginPolicy.provider(it) != null }?.let { DownloadEpisodeButton(episodeUrl, title, it) }
                 Text("Servidor", style = MaterialTheme.typography.titleSmall)
                 servers.forEach { server ->
                     FilledTonalButton(onClick = { onSelect(server) }, colors = ButtonDefaults.filledTonalButtonColors(containerColor = if(server == selected) AnimeFlixColors.primaryContainer else AnimeFlixColors.surfaceVariant), modifier = Modifier.fillMaxWidth().tvRemoteFocus()

@@ -18,6 +18,7 @@ import kotlinx.coroutines.CancellationException
 @Composable
 internal fun DoramaFilterDialog(
     selected: Map<DoramaFilter, DoramaFilterOption>,
+    movies: Boolean,
     onDismiss: () -> Unit,
     onApply: (Map<DoramaFilter, DoramaFilterOption>) -> Unit
 ) {
@@ -59,23 +60,22 @@ internal fun DoramaFilterDialog(
                             checkFailed = false
                             try {
                                 verified = verified + DoramasCatalog.availableFilterOptions(
-                                    filter, candidates.subList(checked, limit), otherFilters)
+                                    filter, candidates.subList(checked, limit), otherFilters, movies)
                                 checked = limit
                             } catch (error: Exception) {
                                 if (error is CancellationException) throw error
                                 checkFailed = true
                             }
                         }
-                        Box {
-                            OutlinedButton(onClick = { expanded = true },
+                        Column {
+                            OutlinedButton(onClick = { expanded = !expanded },
                                 enabled = choices[filter].orEmpty().isNotEmpty(),
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
                                     .then(if (filter == DoramaFilter.Genre) Modifier.focusRequester(first) else Modifier)
                                     .tvRemoteFocus()) {
                                 Text("${filter.label}: ${draft[filter]?.label ?: "Cualquiera"} ▾")
                             }
-                            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
-                                modifier = Modifier.heightIn(max = 300.dp)) {
+                            if (expanded) Column(Modifier.fillMaxWidth().padding(start = 16.dp)) {
                                 DropdownMenuItem(text = { Text("Cualquiera") }, onClick = {
                                     draft = draft - filter
                                     expanded = false

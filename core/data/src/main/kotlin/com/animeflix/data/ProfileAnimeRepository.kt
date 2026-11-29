@@ -95,7 +95,7 @@ class ProfileAnimeRepository private constructor(
     }
 
     suspend fun setDoramaFavorite(dorama: Dorama, enabled: Boolean) {
-        require(DoramasCatalog.series(dorama.url) != null)
+        require(DoramasCatalog.series(dorama.url) != null || DoramasCatalog.movieSlug(dorama.url) != null)
         putDorama("favorite", dorama.url, JSONObject().put("enabled", enabled)
             .put("title", dorama.title).put("posterUrl", dorama.poster))
     }

@@ -32,7 +32,6 @@ import com.animeflix.data.DoramaPublication
 import com.animeflix.data.DoramasCatalog
 import com.animeflix.data.ProfileAnimeRepository
 import com.animeflix.data.ProfileEntry
-import com.animeflix.playback.LocalProfileViewModelKey
 import com.animeflix.playback.LocalProfileSwitchFocus
 import com.animeflix.playback.tvRemoteFocus
 import kotlinx.coroutines.CancellationException
@@ -48,7 +47,7 @@ import java.util.Date
 import java.util.Locale
 
 private enum class LibraryTab(val label: String) {
-    Recent("Últimos"), Catalog("Catálogo"), Favorites("Mi lista"), History("Historial"), Downloads("Descargas")
+    Recent("Últimos"), Catalog("Doramas"), Movies("Películas"), Favorites("Mi lista"), History("Historial")
 }
 private enum class DetailTab(val label: String) { Episodes("Episodios"), Details("Detalles"), Similar("Similares") }
 
@@ -59,39 +58,36 @@ internal fun ProductApp() {
     val tv = remember(context) {
         context.getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
     }
-    val keyboard = LocalSoftwareKeyboardController.current
     val switchProfile = LocalProfileSwitchFocus.current
-    val imeVisible = WindowInsets.isImeVisible
     val navigationFocus = remember { FocusRequester() }
     val repository = remember { ProfileAnimeRepository.create(context) }
     val entries by repository.observeDoramasEntries().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
-    val profile = LocalProfileViewModelKey.current
-    val downloads = remember(context, profile) { DoramaDownloads(context.applicationContext, profile) }
     var tab by rememberSaveable { mutableStateOf(LibraryTab.Catalog) }
+    val movies = tab == LibraryTab.Movies
+    val browsing = movies || tab == LibraryTab.Catalog
+    val filterFocus = remember { FocusRequester() }
     var query by rememberSaveable { mutableStateOf("") }
     var filters by remember { mutableStateOf(emptyMap<DoramaFilter, DoramaFilterOption>()) }
     var showFilters by remember { mutableStateOf(false) }
     var catalogJob by remember { mutableStateOf<Job?>(null) }
     val searchTerm = query.trim()
-    val linkedSlug = searchTerm.takeIf { it.startsWith(DoramasCatalog.ORIGIN + "/") }?.let(DoramasCatalog::series)
-    val remoteSearch = tab == LibraryTab.Catalog && searchTerm.isNotEmpty() && linkedSlug == null
+    val linkedSlug = searchTerm.takeIf { it.startsWith(DoramasCatalog.ORIGIN + "/") }?.let { if (movies) DoramasCatalog.movieSlug(it) else DoramasCatalog.series(it) }
+    val remoteSearch = browsing && searchTerm.isNotEmpty() && linkedSlug == null
     val searchKey = searchTerm to filters
-    var searchResult by remember { mutableStateOf<Pair<Pair<String, Map<DoramaFilter, DoramaFilterOption>>, List<Dorama>>?>(null) }
+    var searchResult by remember(movies) { mutableStateOf<Pair<Pair<String, Map<DoramaFilter, DoramaFilterOption>>, List<Dorama>>?>(null) }
     var searchError by remember { mutableStateOf(false) }
     var searchRetry by remember { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf<Dorama?>(null) }
     var playing by remember { mutableStateOf<DoramaEpisode?>(null) }
     var playingTitle by remember { mutableStateOf("") }
-    var offline by remember { mutableStateOf<DoramaDownloads.Entry?>(null) }
-    var downloadOffer by remember { mutableStateOf<DoramaDownloadOffer?>(null) }
     val catalog = remember { mutableStateListOf<Dorama>() }
     var page by remember { mutableIntStateOf(1) }
     var hasMore by remember { mutableStateOf(true) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var details by remember { mutableStateOf<DoramaDetails?>(null) }
-    val episodes = details?.takeIf { it.show.slug == selected?.slug }?.episodes
+    val episodes = details?.takeIf { it.show.url == selected?.url }?.episodes
     var detailTab by remember(selected?.slug) { mutableStateOf(DetailTab.Episodes) }
     var previousDetails by remember { mutableStateOf(emptyList<Dorama>()) }
     var detailError by remember { mutableStateOf(false) }
@@ -100,6 +96,8 @@ internal fun ProductApp() {
     var previousTarget by remember { mutableStateOf<DoramaEpisode?>(null) }
     var marking by remember { mutableStateOf(false) }
     var recent by remember { mutableStateOf<List<DoramaPublication>?>(null) }
+    val dayFormat = remember { java.time.format.DateTimeFormatter.ofPattern("EEEE d MMM", Locale.forLanguageTag("es")) }
+    var selectedDay by rememberSaveable { mutableStateOf<String?>(null) }
     var recentError by remember { mutableStateOf(false) }
     var recentRetry by remember { mutableIntStateOf(0) }
 
@@ -109,7 +107,7 @@ internal fun ProductApp() {
         error = null
         catalogJob = scope.launch {
             try {
-                val next = DoramasCatalog.catalog(page, filters)
+                val next = DoramasCatalog.catalog(page, filters, movies)
                 val existing = catalog.mapTo(mutableSetOf()) { it.slug }
                 val additions = next.filter { it.slug !in existing }
                 catalog.addAll(additions)
@@ -124,7 +122,7 @@ internal fun ProductApp() {
         }
     }
 
-    LaunchedEffect(filters) {
+    LaunchedEffect(filters, movies) {
         catalogJob?.cancel()
         catalogJob?.join()
         catalog.clear()
@@ -132,12 +130,12 @@ internal fun ProductApp() {
         hasMore = true
         nextPage()
     }
-    LaunchedEffect(remoteSearch, searchKey, searchRetry) {
+    LaunchedEffect(remoteSearch, searchKey, searchRetry, movies) {
         if (!remoteSearch) return@LaunchedEffect
         searchError = false
         delay(300)
         try {
-            searchResult = searchKey to DoramasCatalog.search(searchTerm, filters)
+            searchResult = searchKey to DoramasCatalog.search(searchTerm, filters, movies)
         } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             searchError = true
@@ -167,10 +165,10 @@ internal fun ProductApp() {
 
     val favorites = entries.filter { it.kind == "favorite" && it.json()?.optBoolean("enabled") == true }
         .mapNotNull { row ->
-            val slug = DoramasCatalog.series(row.itemKey) ?: return@mapNotNull null
+            val slug = DoramasCatalog.series(row.itemKey) ?: DoramasCatalog.movieSlug(row.itemKey) ?: return@mapNotNull null
             val data = row.json() ?: return@mapNotNull null
-            Dorama(slug, data.optString("title"), data.optString("posterUrl"))
-        }.associateBy { it.slug }
+            Dorama(slug, data.optString("title"), data.optString("posterUrl"), DoramasCatalog.movieSlug(row.itemKey) != null)
+        }.associateBy { it.url }
     val history = entries.filter { it.kind == "opened" }.sortedByDescending { it.json()?.optLong("openedAt") }
     val progress = entries.filter { it.kind == "progress" }.associateBy { it.itemKey }
     val watched = entries.filter { it.kind == "watched" && it.json()?.optBoolean("watched") == true }
@@ -192,38 +190,24 @@ internal fun ProductApp() {
         }
     }
 
-    offline?.let { entry ->
-        key(entry.id) {
-            val resume = remember { progress[entry.episode.url]?.json()?.optLong("positionMs") ?: 0L }
-            DoramaOfflinePlayer(entry, resume, { position, duration -> reportProgress(entry.episode, position, duration) }) {
-                offline = null
-            }
-        }
-        return
-    }
-
     val activeEpisode = playing
     if (activeEpisode != null) {
         key(activeEpisode) {
             val resume = remember { progress[activeEpisode.url]?.json()?.optLong("positionMs") ?: 0L }
-            DoramasPlayer(activeEpisode, playingTitle, resume, activeEpisode.url in watched,
-                onMark = { scope.launch { repository.markDoramaWatched(activeEpisode, activeEpisode.url !in watched) } },
-                onProgress = { position, duration ->
-                reportProgress(activeEpisode, position, duration)
-            }, onBack = { playing = null }, onDownload = { downloadOffer = it })
-            downloadOffer?.let { offer ->
-                AlertDialog(
-                    onDismissRequest = { downloadOffer = null },
-                    title = { Text("Descargar episodio") },
-                    text = { Text("$playingTitle · T${activeEpisode.season} E${activeEpisode.number}") },
-                    dismissButton = { TextButton(onClick = { downloadOffer = null }) { Text("Cancelar") } },
-                    confirmButton = { TextButton(onClick = {
-                        downloadOffer = null
-                        runCatching { downloads.enqueue(offer, activeEpisode, playingTitle) }.onFailure {
-                            android.widget.Toast.makeText(context, "No se pudo iniciar la descarga.", android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                    }) { Text("Descargar") } }
-                )
+            var native by remember { mutableStateOf<com.animeflix.model.PlaybackServer?>(null) }
+            var preferWeb by remember { mutableStateOf(false) }
+            val mark = { scope.launch { repository.markDoramaWatched(activeEpisode, activeEpisode.url !in watched) }; Unit }
+            val server = native
+            if (server == null) {
+                DoramasPlayer(activeEpisode, playingTitle, resume, activeEpisode.url in watched, mark,
+                    { position, duration -> reportProgress(activeEpisode, position, duration) }, { playing = null },
+                    { if (!preferWeb) native = it })
+            } else {
+                com.animeflix.playback.NativeServerScreen(playingTitle, activeEpisode.url, listOf(server), false,
+                    null, progress[activeEpisode.url]?.json()?.optLong("positionMs") ?: resume, activeEpisode.url in watched,
+                    { _, position, duration -> reportProgress(activeEpisode, position, duration) }, mark,
+                    { playing = null }, { preferWeb = true; native = null }, tv, allowDownloads = false,
+                    onEnded = { _, position, duration -> reportProgress(activeEpisode, position, duration) })
             }
         }
         return
@@ -266,17 +250,17 @@ internal fun ProductApp() {
     }
     Column(Modifier.fillMaxSize()) {
         if (dorama != null) {
-            val info = details?.takeIf { it.show.slug == dorama.slug }
+            val info = details?.takeIf { it.show.url == dorama.url }
             val display = info?.show ?: dorama
             TextButton(onClick = ::backFromDetail) { Text("Volver") }
             Text(display.title, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.headlineSmall)
             TextButton(onClick = {
-                scope.launch { repository.setDoramaFavorite(display, dorama.slug !in favorites) }
-            }) { Text(if (dorama.slug in favorites) "Quitar de Mi lista" else "Añadir a Mi lista") }
+                scope.launch { repository.setDoramaFavorite(display, dorama.url !in favorites) }
+            }) { Text(if (dorama.url in favorites) "Quitar de Mi lista" else "Añadir a Mi lista") }
             TabRow(selectedTabIndex = detailTab.ordinal) {
-                DetailTab.entries.forEach { option ->
+                DetailTab.entries.filter { !dorama.movie || it != DetailTab.Similar }.forEach { option ->
                     Tab(selected = detailTab == option, onClick = { detailTab = option },
-                        modifier = if (tv) Modifier.tvRemoteFocus() else Modifier, text = { Text(option.label) })
+                        modifier = if (tv) Modifier.tvRemoteFocus() else Modifier, text = { Text(if (dorama.movie && option == DetailTab.Episodes) "Película" else option.label) })
                 }
             }
             if (detailTab != DetailTab.Episodes) {
@@ -302,7 +286,7 @@ internal fun ProductApp() {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 next?.let { episode ->
                     Button(onClick = { play(episode, display.title) }, modifier = Modifier.padding(start = 12.dp)) {
-                        Text("Continuar · T${episode.season} E${episode.number}")
+                        Text("Continuar · ${episode.label}")
                     }
                 }
                 TextButton(onClick = { hideWatched = !hideWatched }) {
@@ -320,12 +304,12 @@ internal fun ProductApp() {
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     }
                     list.filterNot { hideWatched && it.url in watched }.groupBy { it.season }.forEach { (season, seasonEpisodes) ->
-                        item { Text("Temporada $season", Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium) }
+                        if (!dorama.movie) item { Text("Temporada $season", Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium) }
                         items(seasonEpisodes, key = { it.url }) { episode ->
                             val position = progress[episode.url]?.json()?.optLong("positionMs") ?: 0
                             val availability = episodeAvailability(episode)
                             ListItem(
-                                headlineContent = { Text("Episodio ${episode.number}") },
+                                headlineContent = { Text(if (episode.movie) "Ver película" else "Episodio ${episode.number}") },
                                 supportingContent = {
                                     Column {
                                         Text(availability.label(), color = if (availability?.upcoming == true)
@@ -358,55 +342,57 @@ internal fun ProductApp() {
                 }
             }
         } else {
-            if (tab == LibraryTab.Catalog || tab == LibraryTab.Favorites)
+            if (browsing || tab == LibraryTab.Favorites)
                 TextButton(onClick = { scope.launch { repository.setDoramaHideCaughtUp(!hideCaughtUp) } }) {
                     Text(if (hideCaughtUp) "Mostrar al día" else "Ocultar al día")
                 }
-            if (tab == LibraryTab.Catalog) {
-                if (showFilters) DoramaFilterDialog(filters, onDismiss = { showFilters = false }) {
+            if (browsing) {
+                if (showFilters) DoramaFilterDialog(filters, movies, onDismiss = { showFilters = false }) {
                     filters = it
                     showFilters = false
                 }
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(12.dp).focusProperties {
-                    if (tv && switchProfile != null) up = switchProfile
-                }.onPreviewKeyEvent {
-                    if (tv && it.key == Key.DirectionUp && switchProfile != null) {
-                        if (it.type == KeyEventType.KeyDown) switchProfile.requestFocus()
-                        true
-                    } else if (!tv || imeVisible || it.key !in listOf(Key.DirectionCenter, Key.Enter)) false
-                    else {
-                        if (it.type == KeyEventType.KeyDown) keyboard?.show()
-                        true
-                    }
-                }, label = { Text("Buscar o pegar enlace a una ficha") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(showKeyboardOnFocus = !tv))
+                if (tv) {
+                    var editing by remember { mutableStateOf(false) }
+                    TextButton(onClick = { editing = true }, modifier = Modifier.fillMaxWidth().focusProperties {
+                        down = filterFocus
+                        if (switchProfile != null) up = switchProfile
+                    }.tvRemoteFocus()) { Text(query.ifBlank { "Buscar o pegar enlace a una ficha" }) }
+                    if (editing) AlertDialog(onDismissRequest = { editing = false },
+                        title = { Text("Buscar en el catálogo") },
+                        text = { OutlinedTextField(query, { query = it }, singleLine = true) },
+                        confirmButton = { TextButton(onClick = { editing = false }) { Text("Buscar") } })
+                } else OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(12.dp),
+                    label = { Text("Buscar o pegar enlace a una ficha") }, singleLine = true)
                 TextButton(onClick = { showFilters = true },
-                    modifier = if (tv) Modifier.tvRemoteFocus() else Modifier) {
+                    modifier = if (tv) Modifier.fillMaxWidth().focusRequester(filterFocus).tvRemoteFocus() else Modifier) {
                     Text(if (filters.isEmpty()) "Filtros" else "Filtros (${filters.size})")
                 }
                 if (linkedSlug != null) TextButton(onClick = {
                     selected = catalog.find { it.slug == linkedSlug }
-                        ?: Dorama(linkedSlug, linkedSlug.replace('-', ' ').replaceFirstChar { it.uppercase() })
+                        ?: Dorama(linkedSlug, linkedSlug.replace('-', ' ').replaceFirstChar { it.uppercase() }, movie = movies)
                 }) { Text("Abrir ficha") }
             }
-            if (tab == LibraryTab.Downloads) {
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    DoramaDownloadsList(downloads) { entry ->
-                        scope.launch { repository.recordDoramaOpened(entry.episode, entry.title) }
-                        offline = entry
-                    }
-                }
-            } else LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 if (tab == LibraryTab.Recent) {
                     if (recentError) item { TextButton(onClick = { recentRetry++ }) { Text("Reintentar últimos episodios") } }
                     else if (recent == null) item { CircularProgressIndicator(Modifier.padding(16.dp)) }
                     else if (recent.orEmpty().isEmpty()) item { Text("No hay episodios recientes.", Modifier.padding(16.dp)) }
-                    items(recent.orEmpty(), key = { it.episode.url }) { publication ->
+                    val days = recent.orEmpty().map { it.date }.distinct()
+                    val day = days.firstOrNull { it?.toString().orEmpty() == selectedDay } ?: if (selectedDay == "" && null in days) null else days.firstOrNull()
+                    if (days.isNotEmpty()) item {
+                        androidx.compose.foundation.lazy.LazyRow {
+                            items(days) { date ->
+                                FilterChip(selected = date == day, onClick = { selectedDay = date?.toString().orEmpty() },
+                                    modifier = Modifier.tvRemoteFocus(), label = { Text(date?.format(dayFormat) ?: "Sin fecha") })
+                            }
+                        }
+                    }
+                    items(recent.orEmpty().filter { it.date == day }, key = { it.episode.url }) { publication ->
                         val episode = publication.episode
                         val availability = episodeAvailability(episode)
                         ListItem(
                             headlineContent = { Text(publication.title) },
-                            supportingContent = { Text("T${episode.season} · E${episode.number} · ${availability.label()}") },
+                            supportingContent = { Text("${episode.label} · ${availability.label()}") },
                             leadingContent = if (publication.poster.isNotEmpty()) ({
                                 AsyncImage(publication.poster, null, Modifier.size(58.dp, 44.dp), contentScale = ContentScale.Crop)
                             }) else null,
@@ -424,7 +410,7 @@ internal fun ProductApp() {
                             headlineContent = { Text(title) },
                             supportingContent = {
                                 Column {
-                                    Text("T${episode.season} · E${episode.number} · ${clock(position)}")
+                                    Text("${episode.label} · ${clock(position)}")
                                     Text(availability.label())
                                 }
                             },
@@ -448,14 +434,14 @@ internal fun ProductApp() {
                             Text(if (tab == LibraryTab.Favorites) "Tu lista está vacía."
                                 else if (filters.isNotEmpty()) "No hay resultados con estos filtros."
                                 else "No hay resultados.", Modifier.padding(16.dp))
-                            if (tab == LibraryTab.Catalog && filters.isNotEmpty()) {
+                            if (browsing && filters.isNotEmpty()) {
                                 TextButton(onClick = { filters = emptyMap() },
                                     modifier = if (tv) Modifier.tvRemoteFocus() else Modifier) { Text("Quitar filtros") }
                             }
                         }
                     }
-                    items(displayed, key = { it.slug }) { show ->
-                        val caughtUp by produceState(false, show.slug, hideCaughtUp, watched) {
+                    items(displayed, key = { it.url }) { show ->
+                        val caughtUp by produceState(false, show.url, hideCaughtUp, watched) {
                             value = if (!hideCaughtUp) false else try {
                                 val info = DoramasCatalog.details(show)
                                 info.unpublished || (info.episodes.isNotEmpty() && info.episodes.all { episode ->
@@ -472,13 +458,14 @@ internal fun ProductApp() {
                         if (hideCaughtUp && caughtUp) return@items
                         ListItem(
                             headlineContent = { Text(show.title) },
+                            supportingContent = { Text(if (show.movie) "Película" else "Dorama") },
                             leadingContent = if (show.poster.isNotBlank()) ({
                                 AsyncImage(show.poster, null, Modifier.size(44.dp, 62.dp), contentScale = ContentScale.Crop)
                             }) else null,
                             modifier = Modifier.clickable { selected = show }
                         )
                     }
-                    if (tab == LibraryTab.Catalog && searchTerm.isEmpty()) item {
+                    if (browsing && searchTerm.isEmpty()) item {
                         if (loading) Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator()
                         } else if (hasMore) TextButton(onClick = ::nextPage) {
@@ -495,7 +482,7 @@ internal fun ProductApp() {
                         LibraryTab.Catalog -> "▦"
                         LibraryTab.Favorites -> "★"
                         LibraryTab.History -> "◷"
-                        LibraryTab.Downloads -> "↓"
+                        LibraryTab.Movies -> "▸"
                     }
                     val focus = if (tv) Modifier.tvRemoteFocus() else Modifier
                     NavigationBarItem(selected = tab == option, onClick = { tab = option },
