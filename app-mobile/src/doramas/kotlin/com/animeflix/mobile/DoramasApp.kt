@@ -3,6 +3,8 @@ package com.animeflix.mobile
 import android.app.UiModeManager
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.*
@@ -289,9 +291,7 @@ internal fun ProductApp() {
                         Text("Continuar · ${episode.label}")
                     }
                 }
-                TextButton(onClick = { hideWatched = !hideWatched }) {
-                    Text(if (hideWatched) "Mostrar vistos" else "Ocultar vistos")
-                }
+                FilterChip(selected = hideWatched, onClick = { hideWatched = !hideWatched }, modifier = Modifier.tvRemoteFocus(), label = { Text("Ocultar vistos") }, leadingIcon = if (hideWatched) ({ Text("✓") }) else null)
             }
             if (marking) LinearProgressIndicator(Modifier.fillMaxWidth())
             when {
@@ -343,8 +343,9 @@ internal fun ProductApp() {
             }
         } else {
             if (browsing || tab == LibraryTab.Favorites)
-                TextButton(onClick = { scope.launch { repository.setDoramaHideCaughtUp(!hideCaughtUp) } }) {
-                    Text(if (hideCaughtUp) "Mostrar al día" else "Ocultar al día")
+                Row(Modifier.tvRemoteFocus().toggleable(hideCaughtUp, role = Role.Switch, onValueChange = { enabled -> scope.launch { repository.setDoramaHideCaughtUp(enabled) } }).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Ocultar al día")
+                    Switch(checked = hideCaughtUp, onCheckedChange = null)
                 }
             if (browsing) {
                 if (showFilters) DoramaFilterDialog(filters, movies, onDismiss = { showFilters = false }) {

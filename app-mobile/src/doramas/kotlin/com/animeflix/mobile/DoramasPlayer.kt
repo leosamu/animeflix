@@ -119,6 +119,33 @@ internal fun DoramasPlayer(
     val blocked = remember { AtomicLong() }
     val cosmeticScripts = remember { mutableListOf<ScriptHandler>() }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var movieRetry by remember { mutableIntStateOf(0) }
+    var movieMessage by remember { mutableStateOf("Cargando servidores…") }
+    LaunchedEffect(episode, movieRetry) {
+        if (episode.movie) {
+            movieMessage = "Cargando servidores…"
+            try {
+                sources = com.animeflix.data.DoramasCatalog.movieSources(episode).mapIndexed { index, source ->
+                    PlaybackSource(index, source.language, source.server, source.url)
+                }
+                movieMessage = if (sources.isEmpty()) "Sin fuentes publicadas" else ""
+            } catch (failure: Exception) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                movieMessage = "No se pudieron cargar las fuentes"
+            }
+        }
+    }
+    fun selectSource(source: PlaybackSource) {
+        selectedSource = source
+        val url = source.url
+        if (url == null) {
+            webView?.evaluateJavascript("window.kdoramasSelect?.(${source.index})", null)
+        } else {
+            val safeUrl = android.text.TextUtils.htmlEncode(url)
+            val html = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,iframe{background:black;margin:0;border:0;width:100%;height:100%;overflow:hidden}</style><iframe src="$safeUrl" allow="autoplay; fullscreen" allowfullscreen></iframe>"""
+            webView?.loadDataWithBaseURL(episode.url, html, "text/html", "UTF-8", null)
+        }
+    }
     var fullscreen by remember { mutableStateOf<View?>(null) }
     var nativeFullscreen by remember { mutableStateOf(false) }
     var pendingFullscreen by remember { mutableStateOf<String?>(null) }
@@ -157,7 +184,7 @@ internal fun DoramasPlayer(
         if (tvMenu) {
             player.releaseControls()
             remoteControl.requestFocus()
-        } else if (selectedSource != null || episode.movie) player.controlVideo()
+        } else if (selectedSource != null) player.controlVideo()
     }
 
     LaunchedEffect(mode, cosmetics, webView) {
@@ -184,7 +211,7 @@ internal fun DoramasPlayer(
         if (previous != activeMode.get() || mode == AdMode.Brave) {
             analyzed.set(0)
             blocked.set(0)
-            view.reload()
+            if (episode.movie) selectedSource?.let(::selectSource) else view.reload()
         }
     }
 
@@ -243,7 +270,7 @@ internal fun DoramasPlayer(
                     }
                 }) { Text("Abrir en navegador") }
                 }
-                Text("Temporada ${episode.season} · Episodio ${episode.number}", Modifier.padding(horizontal = 12.dp))
+                Text(episode.label, Modifier.padding(horizontal = 12.dp))
                 Box {
                     TextButton(onClick = { showSources = true }, enabled = sources.isNotEmpty()) {
                         Text(selectedSource?.let { "${it.language} · ${it.name}" } ?: "Elegir idioma y servidor")
@@ -251,13 +278,13 @@ internal fun DoramasPlayer(
                     DropdownMenu(expanded = showSources, onDismissRequest = { showSources = false }) {
                         sources.forEach { source ->
                             DropdownMenuItem(text = { Text("${source.language} · ${source.name}") }, onClick = {
-                                selectedSource = source
+                                selectSource(source)
                                 showSources = false
-                                webView?.evaluateJavascript("window.kdoramasSelect?.(${source.index})", null)
                             })
                         }
                     }
                 }
+                if (episode.movie && sources.isEmpty()) TextButton(onClick = { movieRetry++ }) { Text("$movieMessage · Reintentar") }
                 if (selectedSource != null) {
                     TextButton(onClick = {
                         if (tv) nativeFullscreen = true
@@ -315,11 +342,11 @@ internal fun DoramasPlayer(
                                 val uri = request.url
                                 if (uri.scheme != "https") return true
                                 if (activeMode.get() == AdMode.Original && uri.isAdRequest()) return true
-                                return request.isForMainFrame && uri.toString() != episode.url
+                                return request.isForMainFrame && (episode.movie || uri.toString() != episode.url)
                             }
 
                             override fun onPageFinished(view: WebView, url: String) {
-                                if (url == episode.url) {
+                                if (!episode.movie && url == episode.url) {
                                     view.evaluateJavascript(sourceFilter, null)
                                     if (activeMode.get() == AdMode.Brave && preferences.getBoolean("brave_cosmetics", true)) {
                                         BraveBlocker.cosmeticScript(url)?.let { view.evaluateJavascript(it, null) }
@@ -328,6 +355,7 @@ internal fun DoramasPlayer(
                             }
 
                             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                                if (episode.movie) return
                                 sources = emptyList()
                                 selectedSource = null
                             }
@@ -412,7 +440,7 @@ internal fun DoramasPlayer(
                             WebViewCompat.addDocumentStartJavaScript(this, progressScript(resumeMs), playerOrigins)
                         }
                         webView = this
-                        loadUrl(episode.url)
+                        if (!episode.movie) loadUrl(episode.url) else setBackgroundColor(Color.BLACK)
                     }
                     FrameLayout(context).apply {
                         addView(player, FrameLayout.LayoutParams(
@@ -431,19 +459,18 @@ internal fun DoramasPlayer(
         if (tv && tvMenu && !nativeFullscreen) {
             TvPlaybackPanel("$title · ${episode.label}", Modifier.align(Alignment.CenterStart)) {
                 TvPlaybackButton("Ver vídeo · ocultar controles", { tvMenu = false },
-                    if (selectedSource != null || episode.movie && sources.isEmpty()) Modifier.focusRequester(remoteControl) else Modifier, enabled = selectedSource != null || episode.movie)
+                    if (selectedSource != null) Modifier.focusRequester(remoteControl) else Modifier, enabled = selectedSource != null)
                 Text("Cruceta: puntero · OK: pulsar · Atrás o Menú: controles", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
                 TvPlaybackButton("Pantalla completa", { nativeFullscreen = true; tvMenu = false }, enabled = selectedSource != null)
-                TvPlaybackButton("Recargar reproductor", { webView?.reload() },
-                    if (!episode.movie && sources.isEmpty() && selectedSource == null) Modifier.focusRequester(remoteControl) else Modifier)
+                TvPlaybackButton("Recargar reproductor", { if (episode.movie) selectedSource?.let(::selectSource) ?: run { movieRetry++ } else webView?.reload() },
+                    if (sources.isEmpty() && selectedSource == null) Modifier.focusRequester(remoteControl) else Modifier)
                 TvPlaybackButton("Bloqueo de publicidad", { showBlocker = true })
                 TvPlaybackButton(if (watched) "Visto · desmarcar" else "Marcar como visto", onMark)
                 Text("Idioma y servidor", style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
-                if (sources.isEmpty()) Text(if (episode.movie) "Abre el vídeo para elegir la fuente en la película." else "Cargando servidores…")
+                if (sources.isEmpty()) Text(if (episode.movie) movieMessage else "Cargando servidores…")
                 sources.forEachIndexed { index, source ->
                     TvPlaybackButton("${source.language} · ${source.name}" + if (source == selectedSource) " ✓" else "", {
-                        selectedSource = source
-                        webView?.evaluateJavascript("window.kdoramasSelect?.(${source.index})", null)
+                        selectSource(source)
                         tvMenu = false
                     }, if (index == 0 && selectedSource == null) Modifier.focusRequester(remoteControl) else Modifier)
                 }
@@ -601,7 +628,7 @@ private val fullscreenBridge = """
 private fun Uri.isPlayerOrigin(): Boolean = "https://${host}" in playerOrigins &&
     scheme == "https" && (port == -1 || port == 443)
 
-private data class PlaybackSource(val index: Int, val language: String, val name: String)
+private data class PlaybackSource(val index: Int, val language: String, val name: String, val url: String? = null)
 
 private val sourceFilter = """
     (() => {
@@ -623,8 +650,8 @@ private val sourceFilter = """
           height: var(--kdoramas-height, 220px) !important;
         }
       `;
-      const movie = location.pathname.startsWith("/peliculas/");
-      if (!movie) document.documentElement.setAttribute("data-kdorama-integrated", "");
+
+      document.documentElement.setAttribute("data-kdorama-integrated", "");
       document.head.append(style);
       function resizePlayer() {
         window.kdoramasResize();
@@ -666,7 +693,7 @@ private val sourceFilter = """
             options.push([label.replace(/^CoreanoES$/i, 'Coreano · sub. español'), text]);
           }
         }
-        if (movie) document.documentElement.toggleAttribute("data-kdorama-integrated", options.length > 0);
+
         const snapshot = JSON.stringify(options);
         if (snapshot !== last) {
           last = snapshot;
@@ -679,7 +706,7 @@ private val sourceFilter = """
         document.documentElement.setAttribute('data-kdorama-selected', '');
         button.click();
       };
-      if (location.pathname.startsWith("/peliculas/")) document.querySelector('button[aria-label="Ver ahora"]')?.click();
+
       filter();
       new MutationObserver(filter).observe(document.body, { childList: true, subtree: true });
     })();

@@ -330,6 +330,44 @@ object DoramasCatalog {
 
     private fun posterUrl(path: String) = if (path.matches(Regex("/[a-zA-Z0-9._-]+"))) "https://image.tmdb.org/t/p/w342$path" else ""
 
+    data class MovieSource(val language: String, val server: String, val url: String)
+
+    suspend fun movieSources(episode: DoramaEpisode): List<MovieSource> = withContext(Dispatchers.IO) {
+        require(episode.movie && movieSlug(episode.url) == episode.slug)
+        val page = document(episode.url)
+        val payload = flight(page)
+        val id = objectsWithSlug(payload, episode.slug).first { it.optString("__typename") == "Movie" }.getString("_id")
+        fun names(key: String) = array(payload, key).objects().associate { it.optString("code_flix") to it.optString("name") }
+        val languages = names("listLanguages")
+        val servers = names("listServers")
+        fun request(action: String): List<MovieSource> {
+            val response = Jsoup.connect(episode.url).method(org.jsoup.Connection.Method.POST)
+                .header("Next-Action", action).header("Accept", "text/x-component")
+                .header("Content-Type", "text/plain;charset=UTF-8").ignoreContentType(true)
+                .followRedirects(false).timeout(12_000).maxBodySize(1_000_000)
+                .requestBody(JSONArray().put(JSONObject().put("movie_id", id)).toString()).execute().body()
+            val rows = response.lineSequence().first { it.substringBefore(':').matches(Regex("[a-f0-9]+")) && it.substringAfter(':').startsWith("[") }
+            return JSONArray(rows.substringAfter(':')).objects().mapNotNull { row ->
+                val url = row.optString("link")
+                if (!url.startsWith("https://embedshortener.co/e/")) return@mapNotNull null
+                MovieSource(languages[row.optString("lang")] ?: "Audio sin identificar",
+                    servers[row.optString("server")] ?: "Servidor " + row.optString("server"), url)
+            }.distinctBy { it.url }
+        }
+        try {
+            request(movieAction)
+        } catch (failure: Exception) {
+            val pattern = Regex(""""([a-f0-9]{40,42})",[^;]{0,180}"getMovieLinks"""")
+            val action = page.select("script[src]").asReversed().firstNotNullOfOrNull { script ->
+                val path = script.attr("src")
+                if (!path.matches(Regex("/_next/static/chunks/[a-zA-Z0-9._~-]+\\.js"))) return@firstNotNullOfOrNull null
+                runCatching { pattern.find(Jsoup.connect(ORIGIN + path).ignoreContentType(true).timeout(4000).execute().body())?.groupValues?.get(1) }.getOrNull()
+            } ?: throw failure
+            request(action).also { movieAction = action }
+        }
+    }
+
+    @Volatile private var movieAction = "4058aa9f8bb01ffacf06968ed030daf3a84ebf896d"
     suspend fun recent(): List<DoramaPublication> = withContext(Dispatchers.IO) {
         val page = document("$ORIGIN/ultimos-episodios")
         val payload = flight(page)
