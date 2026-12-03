@@ -19,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 internal fun DoramaFilterDialog(
     selected: Map<DoramaFilter, DoramaFilterOption>,
     movies: Boolean,
+    tv: Boolean,
     onDismiss: () -> Unit,
     onApply: (Map<DoramaFilter, DoramaFilterOption>) -> Unit
 ) {
@@ -26,6 +27,8 @@ internal fun DoramaFilterDialog(
     var options by remember { mutableStateOf<Map<DoramaFilter, List<DoramaFilterOption>>?>(null) }
     var failure by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
+    var active by remember { mutableStateOf<DoramaFilter?>(null) }
+    var lastCategory by remember { mutableStateOf<DoramaFilter?>(null) }
     val first = remember { FocusRequester() }
     LaunchedEffect(retry) {
         failure = false
@@ -38,15 +41,18 @@ internal fun DoramaFilterDialog(
     }
     val choices = options
     AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Filtros del catálogo") },
+        onDismissRequest = { if (tv && active != null) active = null else onDismiss() },
+        title = { Text(active?.label ?: "Filtros del catálogo") },
         text = {
             when {
                 failure -> TextButton(onClick = { retry++ }) { Text("Reintentar filtros") }
                 choices == null -> CircularProgressIndicator()
-                else -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                else -> key(active) { Column(Modifier.verticalScroll(rememberScrollState())) {
                     DoramaFilter.entries.forEach { filter ->
-                        var expanded by remember { mutableStateOf(false) }
+                        if (tv && active != null && active != filter) return@forEach
+                        var inlineExpanded by remember { mutableStateOf(false) }
+                        val expanded = if (tv) active == filter else inlineExpanded
+                        fun closeOptions() { if (tv) active = null else inlineExpanded = false }
                         val candidates = choices[filter].orEmpty()
                         val otherFilters = draft - filter
                         var verified by remember(candidates, otherFilters) { mutableStateOf(emptyList<DoramaFilterOption>()) }
@@ -68,23 +74,25 @@ internal fun DoramaFilterDialog(
                             }
                         }
                         Column {
-                            OutlinedButton(onClick = { expanded = !expanded },
+                            if (!tv || active == null) OutlinedButton(onClick = {
+                                if (tv) { lastCategory = filter; active = filter } else inlineExpanded = !inlineExpanded
+                            },
                                 enabled = choices[filter].orEmpty().isNotEmpty(),
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                                    .then(if (filter == DoramaFilter.Genre) Modifier.focusRequester(first) else Modifier)
+                                    .then(if (filter == (lastCategory ?: DoramaFilter.entries.firstOrNull { choices[it].orEmpty().isNotEmpty() })) Modifier.focusRequester(first) else Modifier)
                                     .tvRemoteFocus()) {
                                 Text("${filter.label}: ${draft[filter]?.label ?: "Cualquiera"} ▾")
                             }
                             if (expanded) Column(Modifier.fillMaxWidth().padding(start = 16.dp)) {
                                 DropdownMenuItem(text = { Text("Cualquiera") }, onClick = {
                                     draft = draft - filter
-                                    expanded = false
-                                }, modifier = Modifier.tvRemoteFocus())
+                                    closeOptions()
+                                }, modifier = Modifier.then(if (tv) Modifier.focusRequester(first) else Modifier).tvRemoteFocus())
                                 val visible = if (filter.verifyOptions) verified else candidates
                                 visible.forEach { option ->
-                                    DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                                    DropdownMenuItem(text = { Text(if (draft[filter] == option) "✓ ${option.label}" else option.label) }, onClick = {
                                         draft = draft + (filter to option)
-                                        expanded = false
+                                        closeOptions()
                                     }, modifier = Modifier.tvRemoteFocus())
                                 }
                                 if (filter.verifyOptions) {
@@ -103,6 +111,12 @@ internal fun DoramaFilterDialog(
                             }
                         }
                     }
+                } }
+            }
+            LaunchedEffect(choices, active) {
+                if (tv && choices?.values?.any { it.isNotEmpty() } == true) {
+                    withFrameNanos { }
+                    first.requestFocus()
                 }
             }
         },
@@ -112,10 +126,4 @@ internal fun DoramaFilterDialog(
         },
         confirmButton = { TextButton(onClick = { onApply(draft) }, modifier = Modifier.tvRemoteFocus()) { Text("Aplicar") } }
     )
-    LaunchedEffect(choices) {
-        if (!choices?.get(DoramaFilter.Genre).isNullOrEmpty()) {
-            withFrameNanos { }
-            first.requestFocus()
-        }
-    }
 }

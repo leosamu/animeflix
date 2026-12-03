@@ -421,7 +421,7 @@ internal fun DoramasPlayer(
                                     }
                                 }
                             }
-                            val nativeOrigins = setOf("https://voe.sx", "https://mp4upload.com", "https://www.mp4upload.com", "https://player.zilla-networks.com", "https://byselapuix.com", "https://animeav1.uns.bio")
+                            val nativeOrigins = setOf( "https://voe.sx", "https://mp4upload.com", "https://www.mp4upload.com", "https://player.zilla-networks.com", "https://byselapuix.com", "https://animeav1.uns.bio")
                             WebViewCompat.addWebMessageListener(this, "KDNative", nativeOrigins) { _, message, origin, main, _ ->
                                 val url = message.data.orEmpty()
                                 val source = selectedSource
@@ -432,6 +432,7 @@ internal fun DoramasPlayer(
                             }
                             WebViewCompat.addDocumentStartJavaScript(this, "KDNative.postMessage(location.href)", nativeOrigins)
                             WebViewCompat.addDocumentStartJavaScript(this, fullscreenBridge, fullscreenOrigins)
+                            WebViewCompat.addDocumentStartJavaScript(this, continueBridge, setOf(episodeOrigin, "https://embedshortener.co"))
                             WebViewCompat.addWebMessageListener(this, "DoramaProgress", playerOrigins) { _, message, origin, main, _ ->
                                 if (!main && origin.isPlayerOrigin()) {
                                     val sample = runCatching { JSONObject(message.data.orEmpty()) }.getOrNull()
@@ -567,6 +568,38 @@ private fun WebView.tapAt(x: Float, y: Float) {
     }
 }
 
+private val continueBridge = """
+    (() => {
+      const gate = 'https://embedshortener.co';
+      if (window === top) {
+        addEventListener('message', e => {
+          if (e.origin !== gate || e.data !== 'kd-ready') return;
+          const selected = document.documentElement.hasAttribute('data-kdorama-selected')
+            || location.pathname.startsWith('/peliculas/');
+          if (selected && [...document.querySelectorAll('iframe')].some(f => f.contentWindow === e.source))
+            e.source.postMessage('kd-continue', gate);
+        });
+      } else if (location.origin === gate) {
+        let tries = 0;
+        const button = () => [...document.querySelectorAll('button:not(:disabled)')].find(b =>
+          b.getBoundingClientRect().height > 0 && [...b.querySelectorAll('span')].some(s =>
+            s.textContent.trim().toLowerCase() === 'aceptar y continuar'));
+        const timer = setInterval(() => {
+          if (++tries >= 40) clearInterval(timer);
+          if (button()) parent.postMessage('kd-ready', 'https://doramasflix.co');
+        }, 400);
+        function proceed(e) {
+          if (e.source !== parent || e.origin !== 'https://doramasflix.co' || e.data !== 'kd-continue') return;
+          const b = button();
+          if (!b) return;
+          clearInterval(timer);
+          removeEventListener('message', proceed);
+          b.click();
+        }
+        addEventListener('message', proceed);
+      }
+    })();
+""".trimIndent()
 private val fullscreenBridge = """
     (() => {
       const request = 'kdoramas-fullscreen-request';

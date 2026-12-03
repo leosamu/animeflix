@@ -348,7 +348,7 @@ internal fun ProductApp() {
                     Switch(checked = hideCaughtUp, onCheckedChange = null)
                 }
             if (browsing) {
-                if (showFilters) DoramaFilterDialog(filters, movies, onDismiss = { showFilters = false }) {
+                if (showFilters) DoramaFilterDialog(filters, movies, tv, onDismiss = { showFilters = false }) {
                     filters = it
                     showFilters = false
                 }
@@ -487,7 +487,7 @@ internal fun ProductApp() {
                     }
                     val focus = if (tv) Modifier.tvRemoteFocus() else Modifier
                     NavigationBarItem(selected = tab == option, onClick = { tab = option },
-                        modifier = if (tv && option == tab) focus.focusRequester(navigationFocus) else focus,
+                        modifier = if (tv && option == tab) focus.focusRequester(navigationFocus).focusProperties { if (browsing) up = filterFocus } else focus,
                         icon = { Text(icon) }, label = { Text(option.label) })
                 }
             }
