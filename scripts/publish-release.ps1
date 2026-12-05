@@ -47,15 +47,24 @@ try {
             if ($matching[0].object.type -eq 'tag') { $object = GhJson -Arguments @('api',"repos/$repo/git/tags/$existingSha"); $existingSha = $object.object.sha }
             if ($existingSha -ne $sha) { throw 'Existing tag points to another commit; publication stopped.' }
         }
-        $releases = @(GhJson -Arguments @('release','list','--repo',$repo,'--limit','100','--json','tagName,isDraft'))
-        $existing = @($releases | Where-Object tagName -eq $Tag)
-        if ($existing.Count -gt 0 -and -not $existing[0].isDraft) { throw 'This release is already public; use -CheckOnly to verify it.' }
+        $releases = @(GhJson -Arguments @('api',"repos/$repo/releases?per_page=100"))
+        $existing = @($releases | Where-Object { $_.tag_name -eq $Tag -or ($_.draft -and $_.name -eq "AnimeFlix $Tag" -and $_.target_commitish -eq $sha) })
+        if ($existing.Count -gt 1) { throw 'Multiple matching releases found; publication stopped.' }
+        if ($existing.Count -gt 0 -and -not $existing[0].draft) { throw 'This release is already public; use -CheckOnly to verify it.' }
         if ($existing.Count -eq 0) {
             $assetPaths = @($files | ForEach-Object { Join-Path $folder $_ })
             & "$PSScriptRoot/github.ps1" release create $Tag @assetPaths --repo $repo --target $sha --draft --prerelease --latest=false --title "AnimeFlix $Tag" --notes-file (Join-Path $folder 'RELEASE-NOTES.md')
         }
     }
-    $release = GhJson -Arguments @('api',"repos/$repo/releases/tags/$Tag")
+    if ($CheckOnly) {
+        $release = GhJson -Arguments @('api',"repos/$repo/releases/tags/$Tag")
+    } else {
+        # A draft can have an untagged placeholder until it is published.
+        $releases = @(GhJson -Arguments @('api',"repos/$repo/releases?per_page=100"))
+        $drafts = @($releases | Where-Object { $_.draft -and ($_.tag_name -eq $Tag -or ($_.name -eq "AnimeFlix $Tag" -and $_.target_commitish -eq $sha)) })
+        if ($drafts.Count -ne 1) { throw 'Expected exactly one matching draft.' }
+        $release = GhJson -Arguments @('api',"repos/$repo/releases/$($drafts[0].id)")
+    }
     if ($release.target_commitish -ne $sha -and -not $CheckOnly) { throw 'Draft target differs from the validated commit.' }
     # Verify GitHub's stored bytes and digests before making the release public.
     foreach ($name in $files) {
@@ -65,7 +74,7 @@ try {
         if ($assets.Count -ne 1 -or $assets[0].size -ne (Get-Item -LiteralPath $file).Length -or $assets[0].digest -ne $digest) { throw "Remote asset mismatch: $name. Draft retained." }
     }
     if (-not $CheckOnly) {
-        & "$PSScriptRoot/github.ps1" release edit $Tag --repo $repo --draft=false --prerelease --latest=false
+        $null = GhJson -Arguments @('api','--method','PATCH',"repos/$repo/releases/$($release.id)",'-f',"tag_name=$Tag",'-F','draft=false','-F','prerelease=true','-f','make_latest=false')
         $release = GhJson -Arguments @('api',"repos/$repo/releases/tags/$Tag")
         if ($release.draft) { throw 'Release is still a draft.' }
     }
