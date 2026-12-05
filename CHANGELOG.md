@@ -1,5 +1,12 @@
 # Historial de versiones
 
+## Sin publicar
+
+- Voe: permite el dominio de redirección `loritrainingstate.com` observado en Toaru Anbu no Item, episodio 9, para preparar la fuente del reproductor nativo.
+- Byse: mantiene la verificación humana dentro de la app, amplía el recuadro cuando hay espacio y bloquea la entrega de fuentes mientras la verificación siga visible. Después continúa con Media3.
+- HLS/Zilla: distingue el rechazo HTTP 403 de los fragmentos de vídeo del fallo del manifiesto. En Toaru 9 el manifiesto responde 200, pero Cloudflare bloquea inicialización y fragmentos.
+- Validación de reproducción y verificación manual con esta compilación en Android pendiente.
+
 ## v0.11.2-tv-preview.1 - 2026-12-05
 
 - Adapta el extractor de MP4Upload al elemento de vídeo del reproductor vjs10 y conserva el formato anterior.

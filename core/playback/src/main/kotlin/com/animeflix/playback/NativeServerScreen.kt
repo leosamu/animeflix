@@ -183,6 +183,7 @@ internal fun NativeVideo(source: ResolvedVideo, episodeUrl: String, resumePositi
     val changeFullScreen by rememberUpdatedState(onFullScreen)
     var failure by remember { mutableStateOf(false) }
     var rejected by remember { mutableStateOf(false) }
+    var rejectedFragment by remember { mutableStateOf(false) }
     var played by remember { mutableStateOf(false) }
     var firstFrame by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
@@ -233,9 +234,17 @@ internal fun NativeVideo(source: ResolvedVideo, episodeUrl: String, resumePositi
             override fun onIsPlayingChanged(isPlaying: Boolean) { if(isPlaying) played = true else persist() }
             override fun onPlayerError(error: PlaybackException) {
                 failure = true
-                val httpError = error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
+                val httpError = generateSequence<Throwable>(error) { it.cause }.take(8)
+                    .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>().firstOrNull()
                 rejected = httpError?.responseCode == 403
-                Log.w("AnimeFlixNative", "Fallo: ${error.errorCodeName}; HTTP=${httpError?.responseCode}; host=${httpError?.dataSpec?.uri?.host}; causa=${error.cause?.javaClass?.simpleName}")
+                val uri = httpError?.dataSpec?.uri
+                val stage = when {
+                    uri?.host == "player.zilla-networks.com" && uri.path.orEmpty().startsWith("/segs/") -> "fragmento"
+                    uri?.host == "player.zilla-networks.com" && uri.path.orEmpty().startsWith("/m3u8/") -> "manifiesto"
+                    else -> "recurso"
+                }
+                rejectedFragment = rejected && stage == "fragmento"
+                Log.w("AnimeFlixNative", "Fallo: ${error.errorCodeName}; HTTP=${httpError?.responseCode}; host=${uri?.host}; etapa=$stage; causa=${error.cause?.javaClass?.simpleName}")
             }
         }
         player.addListener(listener)
@@ -283,6 +292,7 @@ internal fun NativeVideo(source: ResolvedVideo, episodeUrl: String, resumePositi
         if(buffering && !failure) LinearProgressIndicator(Modifier.fillMaxWidth())
         if(failure) {
             Text(if(offline) "No se pudo leer el archivo descargado. Vuelve a Descargas para eliminarlo y descargarlo de nuevo."
+                else if(rejectedFragment) "El servidor HLS entrega el manifiesto, pero rechaza los fragmentos de vídeo (HTTP 403). Prueba otro servidor o el modo web."
                 else if(rejected) "Este servidor ha rechazado la reproducción. Prueba otro servidor o el modo web."
                 else "No se pudo reproducir el vídeo. El enlace puede haber caducado o el servidor no responder.")
             TextButton(onClick = onRetry) { Text(if(offline) "Volver a Descargas" else "Obtener enlace nuevo") }

@@ -13,11 +13,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.animeflix.data.ResolvedVideo
+import com.animeflix.data.ProviderOrigins
 import com.animeflix.model.PlaybackServer
 import kotlinx.coroutines.delay
 import org.json.JSONObject
@@ -25,13 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** Executes the provider's normal embed. No persisted stream URLs or unbounded JS bridge. */
 internal object ProviderPolicy {
-    fun origins(url: String): Set<String> = when (Uri.parse(url).host) {
-        "voe.sx" -> setOf("https://voe.sx", "https://susanexpectcare.com")
-        "player.zilla-networks.com" -> setOf("https://player.zilla-networks.com")
-        "animeav1.uns.bio" -> setOf("https://animeav1.uns.bio", "https://turboembed.com")
-        "byselapuix.com" -> setOf("https://byselapuix.com", "https://n1mwq.org")
-        else -> emptySet()
-    }
+    fun origins(url: String): Set<String> = ProviderOrigins.forEmbed(url)
     fun supports(url: String) = url.startsWith("https://") && origins(url).isNotEmpty()
     fun media(url: String): Boolean = runCatching {
         val uri = java.net.URI(url)
@@ -55,6 +51,9 @@ internal fun ProviderVideoResolver(server: PlaybackServer, episodeUrl: String, m
     var returnFocus by remember { mutableIntStateOf(0) }
     val pointerButton = remember { FocusRequester() }
     val inputMode = LocalInputModeManager.current
+    val screenHeight = LocalConfiguration.current.screenHeightDp
+    // Resize the same WebView so the user's verification session is preserved.
+    val frameHeight = if(verification) (screenHeight - if(tv) 280 else 480).coerceIn(220, 360).dp else 220.dp
     fun exitPointer() {
         pointer = false; (view as? RemotePlayerWebView)?.releaseControls(); returnFocus++
     }
@@ -75,7 +74,7 @@ internal fun ProviderVideoResolver(server: PlaybackServer, episodeUrl: String, m
     }
     DisposableEffect(Unit) { onDispose { finished = true; view?.apply { stopLoading(); onPause(); destroy() }; view = null } }
     Column(modifier) {
-        Text(if(verification) "Este servidor solicita una verificación humana. Complétala en el recuadro para continuar, o elige otro servidor."
+        Text(if(verification) "Este servidor solicita una verificación humana. Complétala en el recuadro; después el vídeo pasará automáticamente al reproductor nativo. También puedes elegir otro servidor."
             else "Preparando vídeo de ${server.name}. Si aparece un botón de reproducción, púlsalo.")
         if(tv) {
             Button(onClick = { pointer = true; (view as? RemotePlayerWebView)?.controlVideo() },
@@ -83,7 +82,7 @@ internal fun ProviderVideoResolver(server: PlaybackServer, episodeUrl: String, m
             Text(if(pointer) "Cruceta: mover puntero · OK: pulsar · Atrás: salir del puntero"
                 else "Activa el puntero solo si el servidor necesita que pulses Play o una verificación.")
         }
-        AndroidView(modifier = Modifier.fillMaxWidth().height(220.dp), factory = { context ->
+        AndroidView(modifier = Modifier.fillMaxWidth().height(frameHeight), factory = { context ->
             RemotePlayerWebView(context, tv).apply {
                 view = this
                 if(tv) {
@@ -176,8 +175,8 @@ internal fun ProviderVideoResolver(server: PlaybackServer, episodeUrl: String, m
                 // A single selected iframe, with the original page as its browsing context.
                 // Avoid loading the site's initial default server and confusing languages.
                 val src = server.embedUrl.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;")
-                // Explicit CSS height avoids a zero-height viewport during WebView's first Compose measurement.
-                loadDataWithBaseURL(episodeUrl, """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,iframe{display:block;margin:0;width:100%;height:220px;min-height:220px;border:0;background:#000}</style></head><body><iframe src="$src" allow="autoplay; fullscreen" referrerpolicy="strict-origin-when-cross-origin"></iframe></body></html>""", "text/html", "UTF-8", null)
+                // Keep a nonzero initial viewport, then let the verification use the enlarged frame.
+                loadDataWithBaseURL(episodeUrl, """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,iframe{display:block;margin:0;width:100%;height:100%;min-height:220px;border:0;background:#000}</style></head><body><iframe src="$src" allow="autoplay; fullscreen" referrerpolicy="strict-origin-when-cross-origin"></iframe></body></html>""", "text/html", "UTF-8", null)
             }
         })
     }
@@ -199,6 +198,7 @@ internal val SOURCE_SCRIPT = """
         elements:document.querySelectorAll('*').length,videos:document.querySelectorAll('video').length,
         textLength:document.body?document.body.innerText.length:0}));}catch(e){}},8000);
       function send(url,kind,duration){
+        if(document.querySelector('.captcha-gate'))return;
         try { if(typeof url==='string' && url.indexOf('https://')===0)
           AnimeFlixSource.postMessage(JSON.stringify({url:url,kind:kind,duration:duration||0,referer:location.href})); } catch(e){}
       }

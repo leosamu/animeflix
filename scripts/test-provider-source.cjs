@@ -45,9 +45,17 @@ async function manifest(url, text) {
   videos = [{ duration: 1420, videoWidth: 1920, currentSrc: 'blob:local-only', paused: false }];
   intervals[0]();
   assert.equal(messages.length, 0, 'A blob URL cannot be handed to the native HTTP player');
+  videos = [{ duration: 1420, videoWidth: 1920, currentSrc: 'https://cdn.example/episode.mp4', paused: false }];
   verification = true; clicks = 0;
+  await manifest('https://cdn.example/episode.m3u8', '#EXTM3U\n#EXTINF:1420,\nvideo.ts\n#EXT-X-ENDLIST');
+  assert.equal(messages.length, 0, 'A fetched playlist must not bypass the displayed verification');
   intervals[0]();
   assert.equal(messages[0].kind, 'verification');
   assert.equal(clicks, 0, 'A human-verification gate must never be clicked automatically');
+  assert.equal(messages.length, 1, 'Do not hand off a source while verification is displayed');
+  verification = false; messages.length = 0;
+  intervals[0]();
+  assert.equal(messages[0].kind, 'video', 'Once the user clears verification, hand off the actual video');
+  assert.equal(messages[0].url, 'https://cdn.example/episode.mp4');
   console.log('Provider source checks passed: samples, master/audio, blob URLs and manual verification');
 })().catch(error => { console.error(error); process.exitCode = 1; });
