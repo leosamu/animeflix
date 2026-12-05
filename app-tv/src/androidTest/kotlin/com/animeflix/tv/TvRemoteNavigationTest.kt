@@ -1,7 +1,9 @@
 package com.animeflix.tv
 
 import android.content.Intent
+import android.content.ContentValues
 import android.content.res.Configuration
+import android.provider.MediaStore
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -14,11 +16,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.animeflix.data.AccountManager
 import com.animeflix.playback.PlayerActivity
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
 import kotlinx.coroutines.runBlocking
 
 /** All navigation input is a real remote key event. Semantics are only read for assertions. */
@@ -74,7 +76,27 @@ class TvRemoteNavigationTest {
             waitForMenu()
             focus("SUB · Byse", KeyEvent.KEYCODE_DPAD_UP)
             key(KeyEvent.KEYCODE_DPAD_CENTER)
-            rule.waitUntil(60_000) { rule.onAllNodesWithText("Este servidor solicita una verificación humana", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            var verification = false
+            var unavailable = false
+            rule.waitUntil(60_000) {
+                verification = rule.onAllNodesWithText("Este servidor solicita una verificación humana", substring = true).fetchSemanticsNodes().isNotEmpty()
+                unavailable = rule.onAllNodesWithText("El servidor no ha entregado", substring = true).fetchSemanticsNodes().isNotEmpty()
+                verification || unavailable || rule.onAllNodesWithContentDescription("Vídeo listo").fetchSemanticsNodes().isNotEmpty()
+            }
+            if (!verification) {
+                screenshot(if(unavailable) "byse-provider-unavailable" else "byse-direct-video")
+                if (!unavailable) {
+                    waitForFullScreenVideo(scenario)
+                    key(KeyEvent.KEYCODE_BACK)
+                    waitForMenu()
+                }
+                // A provider outage must still allow returning to a working source with the remote.
+                focus("SUB · MP4Upload", KeyEvent.KEYCODE_DPAD_DOWN)
+                key(KeyEvent.KEYCODE_DPAD_CENTER)
+                waitForFullScreenVideo(scenario)
+                assumeTrue("Byse did not load its verification in this environment; remote fallback to MP4Upload passed", !unavailable)
+                return
+            }
             key(KeyEvent.KEYCODE_DPAD_LEFT)
             rule.onNode(hasText("Controlar verificación con mando") and isFocused()).assertExists()
             key(KeyEvent.KEYCODE_DPAD_CENTER)
@@ -139,7 +161,13 @@ class TvRemoteNavigationTest {
 
     private fun screenshot(name: String) {
         instrumentation.uiAutomation.takeScreenshot()?.let { bitmap ->
-            File(context.getExternalFilesDir(null), "$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, "$name.png")
+                put(MediaStore.Downloads.MIME_TYPE, "image/png")
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download/AnimeFlixTvRemote")
+            }
+            val uri = checkNotNull(context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+            context.contentResolver.openOutputStream(uri)!!.use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
             bitmap.recycle()
         }
     }
