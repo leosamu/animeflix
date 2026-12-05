@@ -1,7 +1,9 @@
-param([switch]$ColdBoot)
+param([switch]$ColdBoot, [switch]$Headless, [switch]$SoftwareCpu, [switch]$Wait)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $env:ANDROID_HOME = Join-Path $projectRoot '.tools/android-sdk'
+$env:ANDROID_USER_HOME = Join-Path $projectRoot '.tools/android-user'
+$env:ANDROID_EMULATOR_HOME = $env:ANDROID_USER_HOME
 $env:ANDROID_AVD_HOME = Join-Path $projectRoot '.tools/avd'
 $emulator = Join-Path $env:ANDROID_HOME 'emulator/emulator.exe'
 $avd = 'AnimeFlix_TV_API_36'
@@ -19,9 +21,16 @@ if ($existing.Count -gt 0) {
 }
 $logFolder = Join-Path $projectRoot '.tools/emulator-logs'
 New-Item -ItemType Directory -Force $logFolder | Out-Null
-$arguments = @('-avd', $avd, '-port', '5554', '-memory', '3072', '-gpu', 'auto', '-no-boot-anim', '-netdelay', 'none', '-netspeed', 'full')
+$arguments = @('-avd', $avd, '-port', '5554', '-memory', '3072', '-gpu', 'auto', '-no-boot-anim', '-no-metrics', '-netdelay', 'none', '-netspeed', 'full')
 if ($ColdBoot) { $arguments += '-no-snapshot-load' }
+if ($Headless) { $arguments += @('-no-window', '-no-audio') }
+if ($SoftwareCpu) {
+    $env:ANDROID_I_WANT_MY_TCG = 'yes'
+    $arguments += @('-accel', 'off')
+}
 # An interactive emulator window is intentional: this is the TV and virtual remote under test.
-$process = Start-Process -FilePath $emulator -ArgumentList $arguments -PassThru -WindowStyle Normal `
+$style = if ($Headless) { 'Hidden' } else { 'Normal' }
+$process = Start-Process -FilePath $emulator -ArgumentList $arguments -PassThru -WindowStyle $style `
     -RedirectStandardOutput (Join-Path $logFolder 'tv-output.log') -RedirectStandardError (Join-Path $logFolder 'tv-error.log')
 Write-Output "Android TV iniciado (proceso $($process.Id)). ADB: emulator-5554."
+if ($Wait) { Wait-Process -Id $process.Id }

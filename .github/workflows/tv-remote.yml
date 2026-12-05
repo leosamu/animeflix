@@ -1,0 +1,56 @@
+name: TV remote navigation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  remote:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Install compile SDK
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Build isolated TV QA and instrumentation APKs
+        run: bash ./gradlew --no-daemon :app-tv:assembleQa :app-tv:assembleQaAndroidTest
+      - name: Enable KVM for the test emulator
+        run: sudo chmod a+rw /dev/kvm
+      - name: Verify source selection and full screen with remote keys
+        uses: ReactiveCircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808
+        with:
+          api-level: 36
+          target: android-tv
+          arch: x86_64
+          profile: tv_720p
+          ram-size: 2048M
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-metrics
+          disable-animations: true
+          script: |
+            adb logcat -c
+            set +e
+            bash ./gradlew --no-daemon :app-tv:connectedQaAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.animeflix.tv.TvRemoteNavigationTest
+            result=$?
+            adb logcat -d > tv-remote-logcat.txt
+            adb pull /sdcard/Android/data/com.animeflix.tv.qa/files tv-remote-screenshots || true
+            exit "$result"
+      - name: Save results and visual evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tv-remote-evidence
+          path: |
+            app-tv/build/reports/androidTests/
+            app-tv/build/outputs/androidTest-results/
+            tv-remote-logcat.txt
+            tv-remote-screenshots/
+          if-no-files-found: warn
+          retention-days: 14
