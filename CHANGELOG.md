@@ -1,6 +1,6 @@
 # Historial de versiones
 
-## Sin publicar
+## v0.11.3-tv-preview.1 - 2026-12-05
 
 - Voe: permite el dominio de redirección `loritrainingstate.com` observado en Toaru Anbu no Item, episodio 9, para preparar la fuente del reproductor nativo.
 - Byse: mantiene la verificación humana dentro de la app, amplía el recuadro cuando hay espacio y bloquea la entrega de fuentes mientras la verificación siga visible. Después continúa con Media3.

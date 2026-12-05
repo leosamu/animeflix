@@ -38,6 +38,8 @@ try {
         if ($branch.object.sha -ne $sha) { throw 'Push the validated commit to main before publishing.' }
         $runs = @(GhJson -Arguments @('run','list','--repo',$repo,'--workflow','android.yml','--commit',$sha,'--branch','main','--event','push','--limit','1','--json','status,conclusion,url'))
         if ($runs.Count -ne 1 -or $runs[0].status -ne 'completed' -or $runs[0].conclusion -ne 'success') { throw 'Android checks must succeed for this commit.' }
+        $tvRuns = @(GhJson -Arguments @('run','list','--repo',$repo,'--workflow','tv-remote.yml','--commit',$sha,'--branch','main','--event','workflow_dispatch','--limit','1','--json','status,conclusion,url'))
+        if ($tvRuns.Count -ne 1 -or $tvRuns[0].status -ne 'completed' -or $tvRuns[0].conclusion -ne 'success') { throw 'TV remote navigation must pass on the release commit before publishing.' }
         $refs = @(GhJson -Arguments @('api',"repos/$repo/git/matching-refs/tags/$Tag"))
         $matching = @($refs | Where-Object ref -eq "refs/tags/$Tag")
         if ($matching.Count -gt 0) {

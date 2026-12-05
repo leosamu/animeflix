@@ -3,7 +3,7 @@ android {
     namespace = "com.animeflix.tv"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.animeflix.tv"; minSdk = 23; targetSdk = 35; versionCode = 41; versionName = "0.11.2-tv-preview1"
+        applicationId = "com.animeflix.tv"; minSdk = 23; targetSdk = 35; versionCode = 43; versionName = "0.11.3-tv-preview1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }

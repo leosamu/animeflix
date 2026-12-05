@@ -23,7 +23,13 @@ Compilar y preparar primero la entrega en `dist/<tag>/`, con estos archivos:
 
 Comprobar y conservar la misma clave de firma que la entrega anterior. Un cambio de clave requiere una decisión explícita y un aviso de reinstalación; no sirve como actualización ordinaria de Android.
 
-Después de subir el commit validado a `main` y terminar correctamente el workflow `Android checks`:
+Después de subir el commit validado a `main`, terminar correctamente `Android checks` y ejecutar la prueba de mando de TV sobre ese mismo commit:
+
+```powershell
+./scripts/github.ps1 workflow run tv-remote.yml --repo leosamu/animeflix --ref main
+```
+
+Cuando `TV remote navigation` haya terminado correctamente:
 
 ```powershell
 ./scripts/publish-release.ps1 -Tag v0.11.3-tv-preview.1
