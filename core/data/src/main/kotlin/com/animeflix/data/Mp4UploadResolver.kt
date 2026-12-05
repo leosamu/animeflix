@@ -24,14 +24,22 @@ class Mp4UploadResolver {
         const val USER_AGENT = "AnimeFlix/0.6 (Android native player)"
         fun supports(url: String): Boolean = Regex("https://(?:www\\.)?mp4upload\\.com/embed-[a-zA-Z0-9]+\\.html").matches(url)
         internal fun parse(html: String): String? {
+            // vjs10 exposes the episode as HTML media instead of player.src(...).
+            // Scope this to the provider player so an unrelated/ad video is not selected.
+            val player = Jsoup.parse(html).selectFirst("video-player#m4p")
+            if(player != null) {
+                val candidates = player.select("video[src], video > source[src]")
+                return candidates.asSequence().map { it.attr("src") }.firstOrNull(::validMediaUrl)
+            }
             val match = Regex("""player\.src\(\s*\{[\s\S]*?\bsrc\s*:\s*["']([^"']+)["']""").find(html) ?: return null
             val value = Parser.unescapeEntities(match.groupValues[1].replace("\\/", "/"), false)
-            return value.takeIf { candidate -> runCatching {
-                val uri = URI(candidate)
-                candidate.length <= 4096 && uri.scheme == "https" && uri.userInfo == null &&
-                    (uri.host == "mp4upload.com" || uri.host?.endsWith(".mp4upload.com") == true) &&
-                    uri.port in listOf(-1, 443, 183) && uri.path.lowercase().endsWith(".mp4")
-            }.getOrDefault(false) }
+            return value.takeIf(::validMediaUrl)
         }
+        private fun validMediaUrl(candidate: String): Boolean = runCatching {
+            val uri = URI(candidate)
+            candidate.length <= 4096 && uri.scheme == "https" && uri.userInfo == null &&
+                (uri.host == "mp4upload.com" || uri.host?.endsWith(".mp4upload.com") == true) &&
+                uri.port in listOf(-1, 443, 183) && uri.path.lowercase().endsWith(".mp4")
+        }.getOrDefault(false)
     }
 }

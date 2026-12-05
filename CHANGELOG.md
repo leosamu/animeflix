@@ -1,5 +1,14 @@
 # Historial de versiones
 
+## v0.11.2-tv-preview.1 - 2026-12-05
+
+- Adapta el extractor de MP4Upload al elemento de vídeo del reproductor vjs10 y conserva el formato anterior.
+- Mantiene reproducción nativa con Media3, sin WebView ni ejecución de JavaScript para MP4Upload.
+- Conserva las restricciones de dominio, HTTPS, puerto y extensión; ignora vídeos ajenos al reproductor seleccionado.
+- Cambio de firma autorizado para esta entrega: requiere reinstalación desde las versiones anteriores; desinstalar elimina los datos locales y las descargas.
+- 56 pruebas JVM superadas, incluidos los cuatro casos del extractor; APK release de móvil y TV compilados y lint sin errores. Reproducción de esta versión en Android pendiente de validación.
+
+
 ## v0.11.1-tv-preview.1 — 2026-11-24
 
 - Buscar actualización desde la selección de perfiles, con descarga del APK móvil/TV desde GitHub y comprobación de versión, integridad y firma antes de solicitar la instalación en Android.
