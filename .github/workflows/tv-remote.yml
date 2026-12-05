@@ -18,13 +18,30 @@ jobs:
           java-version: '17'
           cache: gradle
       - name: Install compile SDK
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        shell: bash
+        run: |
+          sdk_root="$RUNNER_TEMP/android-sdk"
+          archive="$RUNNER_TEMP/android-commandline.zip"
+          curl --fail --location --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$archive"
+          echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $archive" | sha256sum --check
+          mkdir -p "$sdk_root/cmdline-tools"
+          unzip -q "$archive" -d "$RUNNER_TEMP/android-commandline"
+          mv "$RUNNER_TEMP/android-commandline/cmdline-tools" "$sdk_root/cmdline-tools/latest"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          echo "$sdk_root/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk_root/emulator" >> "$GITHUB_PATH"
+          echo "$sdk_root/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          set +o pipefail
+          yes | "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" --licenses > /dev/null
+          set -o pipefail
+          "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools'
       - name: Build isolated TV QA and instrumentation APKs
         run: bash ./gradlew --no-daemon :app-tv:assembleQa :app-tv:assembleQaAndroidTest
       - name: Enable KVM for the test emulator
         run: sudo chmod a+rw /dev/kvm
       - name: Verify source selection and full screen with remote keys
-        uses: ReactiveCircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 36
           target: android-tv
@@ -34,14 +51,7 @@ jobs:
           emulator-boot-timeout: 600
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-metrics
           disable-animations: true
-          script: |
-            adb logcat -c
-            set +e
-            bash ./gradlew --no-daemon :app-tv:connectedQaAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.animeflix.tv.TvRemoteNavigationTest
-            result=$?
-            adb logcat -d > tv-remote-logcat.txt
-            adb pull /sdcard/Android/data/com.animeflix.tv.qa/files tv-remote-screenshots || true
-            exit "$result"
+          script: bash scripts/test-tv-remote.sh
       - name: Save results and visual evidence
         if: always()
         uses: actions/upload-artifact@v4
